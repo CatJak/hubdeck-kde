@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kde",
   "name": "KDE Plasma",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "command": "node plugin.js",
   "permissions": [
     "processes"
@@ -297,12 +297,20 @@
               "The window in front"
             ],
             [
+              "undercursor",
+              "The window under the pointer"
+            ],
+            [
               "recordregion",
               "A recording of a region"
             ],
             [
               "recordscreen",
               "A recording of the screen"
+            ],
+            [
+              "recordwindow",
+              "A recording of a window"
             ],
             [
               "open",

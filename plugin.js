@@ -99,7 +99,7 @@ const plasma = {
   power: null,
   /** { list: [{ code, label, name }] in order, current: index } */
   layouts: null,
-  /** { list: [{ id, name }] by name, current: id } */
+  /** { list: [{ id, name }] in Plasma's own order, current: id } */
   activities: null,
 };
 
@@ -170,8 +170,7 @@ const loadActivities = coalesced(async () => {
     const { service, path, iface } = ACTIVITIES;
     const [[rows], [current]] = await Promise.all([call(service, path, iface, "ListActivitiesWithInformation"), call(service, path, iface, "CurrentActivity")]);
     // rows of (id, name, description, icon, state)
-    const list = rows.map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
-    plasma.activities = { list, current };
+    plasma.activities = { list: rows.map(([id, name]) => ({ id, name })), current };
   } catch (e) {
     if (plasma.activities) log(`activities not reachable: ${e.message}`);
     plasma.activities = null;
@@ -450,8 +449,10 @@ const PRESETS = {
       monitor: "CurrentMonitorScreenShot",
       window: "ActiveWindowScreenShot",
       recordregion: "RecordRegion",
+      undercursor: "WindowUnderCursorScreenShot",
       recordscreen: "RecordScreen",
-      open: "_launch",
+      recordwindow: "RecordWindow",
+      open: "OpenWithoutScreenshot",
     },
   },
 };
@@ -487,7 +488,7 @@ async function clipboardPress(context, settings) {
       return notice(context, "Cleared");
     default:
       // the clipboard's own pop-up, as Meta+V shows it
-      if ((await invoke("plasmashell", "show-on-mouse-pos")) !== "done") notice(context, "Shortcut\nmissing");
+      if ((await invoke("org.kde.klipper", "show-on-mouse-pos")) !== "done") notice(context, "Shortcut\nmissing");
   }
 }
 

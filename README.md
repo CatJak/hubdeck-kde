@@ -11,8 +11,8 @@ A [HubDeck](https://github.com/Przemotar/hubdeck) plugin that puts KDE Plasma 6 
 | **Power profile** | Shows the profile: Power Saver, Balanced or Performance. Press for the next one, or for one you choose; such a key is on while that profile is active. On a knob or the dial, turning goes through them. |
 | **Desktop dial** | For the dial: draws its round screen with the desktop's name and a ring with one segment per desktop. Turn to go through the desktops; press for the Overview, the grid of desktops, the bare desktop, or the next desktop. |
 | **Windows** | Press for one of KWin's window actions on the window in front (close, maximize, minimize, full screen, keep above, on all desktops, tile to a side, centre, move to the next screen or desktop) or a view (Overview, the grid, all windows, the bare desktop). |
-| **Screenshot** | Press for a Spectacle screenshot (a region, everything, the current screen, the window in front) or a recording (a region, the screen). |
-| **Activities** | Shows the current activity and its place, like `1/3`, in order of name. Press for the next one or one you name; turn to go through them. |
+| **Screenshot** | Press for a Spectacle screenshot (a region, everything, the current screen, the window in front or under the pointer) or a recording (a region, the screen, a window), or just to open Spectacle. |
+| **Activities** | Shows the current activity and its place, like `1/3`, in the order Plasma's activity switcher shows them. Press for the next one or one you name; turn to go through them. |
 | **Keyboard layout** | Shows the layout, like `US`. Press for the next layout, or one you choose by code (`de`), name or number; turn to go through them. |
 | **KRunner** | Press to open KRunner, empty or with a search already typed. |
 | **Clipboard** | Press to show Plasma's clipboard history, to clear it, or to copy a text you set (a signature, an address). |
@@ -89,9 +89,8 @@ The actions then appear under "What should it do?", in a group called **KDE Plas
 
 ## Not yet run on Plasma
 
-The first four actions and the power profile were written from KDE's and tuned's source (kwin,
-kglobalacceld, plasma-workspace, December 2026); the rest from memory of KDE's interfaces. All of
-it was tested against a fake Plasma (see [Tests](#tests)), not on a real desktop. These commands
+Every interface the plugin uses was read in KDE's and tuned's source (kwin, kglobalacceld,
+plasma-workspace, spectacle, kactivitymanagerd; December 2026). All of it was tested against a fake Plasma (see [Tests](#tests)), not on a real desktop. These commands
 check each thing the plugin relies on, on your PC. If one answers differently from what is written
 here, that is a bug to report.
 
@@ -183,9 +182,10 @@ From KWin: `Overview`, `Grid View`, `Show Desktop`, `ExposeAll`, `Window Close`,
 `Window On All Desktops`, `Window Quick Tile Left` / `Right` / `Top` / `Bottom`,
 `Window Move Center`, `Window to Next Screen`, `Window to Next Desktop`,
 `Window to Previous Desktop`. From Spectacle: `RectangularRegionScreenShot`,
-`FullScreenScreenShot`, `CurrentMonitorScreenShot`, `ActiveWindowScreenShot`, `RecordRegion`,
-`RecordScreen`, `_launch`. These names are from memory of KDE's code, the least certain part of
-the plugin; a missing one only disables its own choice.
+`FullScreenScreenShot`, `CurrentMonitorScreenShot`, `ActiveWindowScreenShot`,
+`WindowUnderCursorScreenShot`, `RecordRegion`, `RecordScreen`, `RecordWindow`,
+`OpenWithoutScreenshot`. All were found in KWin's and Spectacle's source (December 2026); an
+older Plasma may lack some, and a missing one only disables its own choice.
 
 ```bash
 busctl --user --json=pretty call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component shortcutNames
@@ -227,14 +227,14 @@ busctl --user call org.kde.krunner /App org.kde.krunner.App query s "konsole"
 ```
 
 **Clipboard.** The first should put "hello" on the clipboard; the second should list
-`show-on-mouse-pos` (the history pop-up) among plasmashell's names:
+`show-on-mouse-pos` (the history pop-up, Meta+V) among the clipboard's own shortcuts:
 
 ```bash
 busctl --user call org.kde.klipper /klipper org.kde.klipper.klipper setClipboardContents s "hello"
 ```
 
 ```bash
-busctl --user --json=pretty call org.kde.kglobalaccel /component/plasmashell org.kde.kglobalaccel.Component shortcutNames
+busctl --user --json=pretty call org.kde.kglobalaccel /component/org_kde_klipper org.kde.kglobalaccel.Component shortcutNames
 ```
 
 **Lock and leave.** The first locks the screen; the second should open the shut down prompt

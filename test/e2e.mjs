@@ -391,16 +391,18 @@ try {
   });
 
   // ---- activities ----
-  await step("activities: the key shows the current one and its place, by name", () => title("keys.18", "Home\n2/3", "start"));
+  await step("activities: the key shows the current one and its place, in Plasma's order", () => title("keys.18", "Home\n2/3", "start"));
   await step("activities: a press goes to the next, a key for one goes there", async () => {
     press("keys.18");
-    await called("activity a-work");
-    await title("keys.18", "Work\n3/3", "pressed");
+    await called("activity a-games");
+    await title("keys.18", "Games\n3/3", "pressed");
+    press("keys.18");
+    await title("keys.18", "Work\n1/3", "around to the first");
     await state("keys.19", true, "on Work");
     press("keys.18");
-    await title("keys.18", "Games\n1/3", "around to the first");
+    await title("keys.18", "Home\n2/3", "next");
     press("keys.19");
-    await title("keys.19", "Work\n3/3", "pressed");
+    await title("keys.19", "Work\n1/3", "pressed");
   });
   await step("activities: a change made elsewhere shows at once", async () => {
     await plasma("activity a-home");
@@ -444,7 +446,7 @@ try {
   });
   await step("clipboard: shows the history, copies a text that starts with dashes, clears", async () => {
     press("keys.25");
-    await called("invoke plasmashell show-on-mouse-pos");
+    await called("invoke org.kde.klipper show-on-mouse-pos");
     press("keys.26");
     await until(() => mockOut.includes("CALL copy -- \nBest regards"), "the text to be copied");
     await title("keys.26", "Copied", "pressed");

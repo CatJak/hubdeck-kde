@@ -219,7 +219,7 @@ class Activities(ServiceInterface):
         return state["activity"]
 
     @method()
-    def ListActivitiesWithInformation(self) -> "a(ssssi)":
+    def ListActivitiesWithInformation(self) -> "a(ssssi)":  # in the order the user gave them
         return [[i, n, "", "activities", 2] for i, n in state["activities"]]
 
     @method()
@@ -301,8 +301,9 @@ async def main():
     kwin.export("/VirtualDesktopManager", ifaces["desktops"])
     kwin.export("/org/kde/KWin/NightLight", ifaces["night"])
     kwin.export("/component/kwin", Component("kwin", lambda: ["Toggle Night Color", "Overview", "Grid View", "Window Close", "Window Quick Tile Left", "Expose"]))
-    kwin.export("/component/plasmashell", Component("plasmashell", lambda: ["show dashboard", "show-on-mouse-pos"] + (["toggle do not disturb"] if state["applet"] else [])))
-    kwin.export("/component/org_kde_spectacle_desktop", Component("org.kde.spectacle.desktop", lambda: ["_launch", "RectangularRegionScreenShot", "FullScreenScreenShot"]))
+    kwin.export("/component/plasmashell", Component("plasmashell", lambda: ["show dashboard"] + (["toggle do not disturb"] if state["applet"] else [])))
+    kwin.export("/component/org_kde_klipper", Component("org.kde.klipper", lambda: ["show-on-mouse-pos", "cycleNextAction"]))
+    kwin.export("/component/org_kde_spectacle_desktop", Component("org.kde.spectacle.desktop", lambda: ["_launch", "RectangularRegionScreenShot", "FullScreenScreenShot", "OpenWithoutScreenshot"]))
     for name in KWIN_NAMES:
         await kwin.request_name(name)
 
