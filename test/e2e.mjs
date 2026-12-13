@@ -2,6 +2,8 @@
 // (test/mock-plasma.py) on a private session bus. Run with `npm test`.
 
 import { spawn } from "node:child_process";
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -9,6 +11,8 @@ import { WebSocketServer } from "ws";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
+const systemctlLog = join(mkdtempSync(join(tmpdir(), "hubdeck-kde-")), "systemctl.log");
+const systemctl = () => { try { return readFileSync(systemctlLog, "utf8").trim().split("\n"); } catch { return []; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- the fake Plasma ----
@@ -56,7 +60,7 @@ wss.on("connection", (ws) => {
 const plugin = spawn("node", [join(root, "plugin.js")], {
   cwd: root,
   stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, PATH: `${join(here, "bin")}:${process.env.PATH}`, HUBDECK_PORT: String(wss.address().port), HUBDECK_PLUGIN: "io.github.catjak.kde", HUBDECK_TOKEN: "secret" },
+  env: { ...process.env, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_SYSTEMCTL_LOG: systemctlLog, HUBDECK_PORT: String(wss.address().port), HUBDECK_PLUGIN: "io.github.catjak.kde", HUBDECK_TOKEN: "secret" },
 });
 await until(() => socket, "the plugin to register");
 
@@ -73,6 +77,11 @@ const keys = {
   "knobs.0": ["desktops", {}],
   "keys.9": ["nightlight", {}],
   "keys.10": ["dnd", {}],
+  "keys.11": ["power", {}],
+  "keys.12": ["power", { press: "performance" }],
+  "knobs.1": ["power", {}],
+  "keys.13": ["restartshell", {}],
+  "keys.14": ["restartshell", { confirm: "no" }],
 };
 const toHubDeck = (m) => socket.send(JSON.stringify(m));
 for (const [context, [action, settings]] of Object.entries(keys)) toHubDeck({ event: "willAppear", action, context, settings });
@@ -241,6 +250,82 @@ try {
     await title("keys.10", "Shortcut\nmissing", "pressed");
     assert.equal(calls("invoke plasmashell toggle do not disturb"), before);
     await plasma("applet 1");
+  });
+
+  // ---- power profile ----
+  await step("power: the key shows the profile", async () => {
+    await title("keys.11", "Power\nBalanced", "start");
+    assert.equal(states["keys.12"], false);
+  });
+  await step("power: a press goes to the next profile, and around", async () => {
+    press("keys.11");
+    await called("profile performance");
+    await title("keys.11", "Power\nPerformance", "pressed");
+    press("keys.11");
+    await called("profile power-saver");
+    await title("keys.11", "Power\nPower Saver", "pressed again");
+  });
+  await step("power: a key for one profile switches to it and is on while it is active", async () => {
+    press("keys.12");
+    await title("keys.12", "Power\nPerformance", "pressed");
+    await state("keys.12", true, "performance");
+  });
+  await step("power: a change made elsewhere shows at once", async () => {
+    await plasma("profile balanced");
+    await title("keys.11", "Power\nBalanced", "changed in the battery applet");
+    await state("keys.12", false, "balanced");
+  });
+  await step("power: turning goes through the profiles and stops at the ends", async () => {
+    turn("knobs.1", -1);
+    await title("knobs.1", "Power\nPower Saver", "one down");
+    await until(() => feedback.at(-1)?.caption === "Power Saver", "the dial to show Power Saver");
+    const before = calls("profile power-saver");
+    turn("knobs.1", -1);
+    await sleep(300);
+    assert.equal(calls("profile power-saver"), before);
+    turn("knobs.1", 1);
+    turn("knobs.1", 1);
+    await title("knobs.1", "Power\nPerformance", "two up, quickly");
+  });
+  await step("power: a profile this PC doesn't have says so", async () => {
+    await plasma("profile balanced");
+    await plasma("profiles power-saver balanced");
+    press("keys.12");
+    await title("keys.12", "No Performance\non this PC", "pressed");
+    await plasma("profiles power-saver balanced performance");
+  });
+
+  // ---- restart the Plasma shell ----
+  await step("restart shell: needs a second press, then restarts", async () => {
+    press("keys.13");
+    await title("keys.13", "Press again\nto restart", "armed");
+    await state("keys.13", true, "armed");
+    assert.deepEqual(systemctl(), [], "nothing run yet");
+    press("keys.13");
+    await title("keys.13", "Restarting…", "pressed again");
+    await until(() => systemctl().includes("--user restart plasma-plasmashell.service"), "the restart");
+  });
+  await step("restart shell: an armed key disarms after 3 seconds", async () => {
+    await title("keys.13", null, "after the notice");
+    const before = systemctl().length;
+    press("keys.13");
+    await title("keys.13", "Press again\nto restart", "armed");
+    await title("keys.13", null, "disarmed");
+    assert.equal(systemctl().length, before);
+  });
+  await step("restart shell: set to one press, it restarts at once", async () => {
+    const before = systemctl().filter((l) => l.includes(" restart ")).length;
+    press("keys.14");
+    await until(() => systemctl().filter((l) => l.includes(" restart ")).length === before + 1, "the restart");
+  });
+  await step("restart shell: a shell not run by systemd is left alone", async () => {
+    await title("keys.14", null, "after the notice");
+    writeFileSync(`${systemctlLog}.inactive`, "");
+    const before = systemctl().filter((l) => l.includes(" restart ")).length;
+    press("keys.14");
+    await title("keys.14", "Shell isn't run\nby systemd", "pressed");
+    assert.equal(systemctl().filter((l) => l.includes(" restart ")).length, before);
+    rmSync(`${systemctlLog}.inactive`);
   });
 
   // ---- KWin coming and going ----

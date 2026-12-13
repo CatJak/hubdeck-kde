@@ -8,6 +8,8 @@ A [HubDeck](https://github.com/Przemotar/hubdeck) plugin that puts KDE Plasma 6 
 | **Virtual desktops** | Shows the current desktop's name and its place, like `2/4`. Press for the next desktop (after the last comes the first), or for one you choose by number or name; such a key is on while that desktop is the current one. On a knob or the dial, turning goes through the desktops and stops at the first and the last. |
 | **Night Light** | Shows Night Light's colour temperature while it is on, `suspended`, or `off in Settings`. Press to suspend or resume it. |
 | **Do Not Disturb** | Shows whether Do Not Disturb is on, and is on with it. Press to turn it on until you turn it off, or off. |
+| **Power profile** | Shows the profile: Power Saver, Balanced or Performance. Press for the next one, or for one you choose; such a key is on while that profile is active. On a knob or the dial, turning goes through them. |
+| **Restart Plasma shell** | Restarts the panels, the desktop and notifications when they misbehave; windows and programs stay open. Press once to arm it ("Press again to restart"), again within 3 seconds to restart. |
 
 ## Finding a shortcut's name
 
@@ -43,6 +45,10 @@ shows "Unknown shortcut" on the key; a component that doesn't exist shows "Unkno
   shortcut exists only while that applet is loaded; without it a press shows "Shortcut missing".
   A press acts like the bell's switch: it turns Do Not Disturb on "until turned off", or, when it
   is on for any reason (an app asked for it, a timer), turns it off.
+- **Restarting the shell** runs `systemctl --user restart plasma-plasmashell.service`, which is
+  how Plasma 6 runs its shell on Fedora. If Plasma wasn't started by systemd, the key shows
+  "Shell isn't run by systemd" and does nothing. While the shell restarts, the Do Not Disturb key
+  shows "Notifications not running" for a moment.
 - **Typed, not picked.** HubDeck's settings are fixed when the plugin loads, so the shortcut name
   and the desktop are text you type, not lists.
 
@@ -50,7 +56,9 @@ shows "Unknown shortcut" on the key; a component that doesn't exist shows "Unkno
 
 - KDE Plasma 6 (the plugin uses KWin's and Plasma 6's D-Bus interfaces). X11 or Wayland.
 - Node 22 or later (`sudo dnf install nodejs` on Fedora).
-- `busctl`, part of systemd, which Fedora and most distributions already have.
+- `busctl` and `systemctl`, part of systemd, which Fedora and most distributions already have.
+- For **Power profile**: tuned-ppd (Fedora's default) or power-profiles-daemon, and `gdbus`, part
+  of GLib (Fedora has it), to see changes made elsewhere at once.
 
 ## Install
 
@@ -127,6 +135,32 @@ busctl --user --json=short get-property org.freedesktop.Notifications /org/freed
 busctl --user call org.kde.kglobalaccel /component/plasmashell org.kde.kglobalaccel.Component invokeShortcut s "toggle do not disturb"
 ```
 
+**Power profile.** This one is on the system bus. The first prints the active profile and the
+list; the second switches (it should ask for no password); the third should print a line when you
+change the profile in the battery applet (Ctrl+C stops it):
+
+```bash
+busctl --system --json=short get-property org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles ActiveProfile Profiles
+```
+
+```bash
+busctl --system set-property org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles ActiveProfile s power-saver
+```
+
+```bash
+gdbus monitor --system --dest org.freedesktop.UPower.PowerProfiles --object-path /org/freedesktop/UPower/PowerProfiles
+```
+
+**Restart Plasma shell.** The first should print `active`; the second restarts the shell:
+
+```bash
+systemctl --user is-active plasma-plasmashell.service
+```
+
+```bash
+systemctl --user restart plasma-plasmashell.service
+```
+
 **Live updates.** Leave this running, then switch desktop, suspend Night Light and toggle Do Not
 Disturb with the mouse. Each should print a line (`currentChanged`, or `PropertiesChanged` with
 `inhibited` or `Inhibited` in it). Ctrl+C stops it.
@@ -143,7 +177,9 @@ in lines starting with `kde:`.
 
 `plugin.js` talks to KWin, kglobalacceld (the shortcut service, which KWin loads) and Plasma's
 notification server over the D-Bus session bus with `busctl`, and listens for their signals with
-one long-running `busctl monitor`. HubDeck starts it and talks to it over a local WebSocket; see
+one long-running `busctl monitor`. The power profile is on the system bus, where only root may
+run `busctl monitor`, so its changes are watched with `gdbus monitor`, started when a Power
+profile control is first used. HubDeck starts it and talks to it over a local WebSocket; see
 HubDeck's `docs/PLUGINS.md`. No packages are needed to run it.
 
 Do Not Disturb goes through the shortcut and not through the notification server's `Inhibit` call,
@@ -153,7 +189,8 @@ call would switch it straight back off.
 ## Tests
 
 The tests run the plugin against a fake HubDeck and a fake Plasma (`test/mock-plasma.py`) on a
-private session bus, so they need no Plasma and touch nothing on your desktop. They need
+private session bus, so they need no Plasma and touch nothing on your desktop. `test/bin` holds
+stand-ins that send the plugin's system-bus calls to that private bus and record `systemctl`. They need
 `dbus-run-session`, Python 3 and `dbus-next`:
 
 ```bash

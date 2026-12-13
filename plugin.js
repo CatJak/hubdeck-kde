@@ -1,8 +1,9 @@
-// HubDeck plugin for KDE Plasma 6: run a global shortcut by name, virtual desktops, Night Light
-// and Do Not Disturb, on deck keys and knobs.
+// HubDeck plugin for KDE Plasma 6: run a global shortcut by name, virtual desktops, Night Light,
+// Do Not Disturb, the power profile and restarting the Plasma shell, on deck keys and knobs.
 //
-// Talks to KWin, kglobalacceld and Plasma's notification server over the D-Bus session bus with
-// `busctl`. Needs Node 22 or later; no packages. See README.md.
+// Talks to KWin, kglobalacceld and Plasma's notification server over the D-Bus session bus, and
+// to the power-profiles service on the system bus, with `busctl`; restarts the shell with
+// `systemctl`. Needs Node 22 or later; no packages. See README.md.
 
 "use strict";
 
@@ -13,6 +14,8 @@ const KWIN = "org.kde.KWin";
 const DESKTOPS = { service: KWIN, path: "/VirtualDesktopManager", iface: "org.kde.KWin.VirtualDesktopManager" };
 const NIGHT = { service: "org.kde.KWin.NightLight", path: "/org/kde/KWin/NightLight", iface: "org.kde.KWin.NightLight" };
 const NOTES = { service: "org.freedesktop.Notifications", path: "/org/freedesktop/Notifications", iface: "org.freedesktop.Notifications" };
+// tuned-ppd on Fedora, or power-profiles-daemon; the only one on the system bus
+const POWER = { bus: "--system", service: "org.freedesktop.UPower.PowerProfiles", path: "/org/freedesktop/UPower/PowerProfiles", iface: "org.freedesktop.UPower.PowerProfiles" };
 
 // ---------- D-Bus through busctl ----------
 
@@ -26,22 +29,22 @@ function run(program, args, timeout = 8000) {
 }
 
 // "--" ends busctl's options: a shortcut name may start with a dash
-const busctl = (...args) => run("busctl", ["--user", "--json=short", "--", ...args]);
+const busctl = (bus, ...args) => run("busctl", [bus, "--json=short", "--", ...args]);
 
-/** Calls a method; resolves with the reply's values (an array). */
+/** Calls a method on the session bus; resolves with the reply's values (an array). */
 async function call(service, path, iface, member, signature = "", ...args) {
-  const out = await busctl("call", service, path, iface, member, ...(signature ? [signature, ...args.map(String)] : []));
+  const out = await busctl("--user", "call", service, path, iface, member, ...(signature ? [signature, ...args.map(String)] : []));
   return out.trim() ? JSON.parse(out).data : [];
 }
 
 /** Reads properties; resolves with { name: value }. */
-async function props({ service, path, iface }, ...names) {
-  const out = await busctl("get-property", service, path, iface, ...names);
+async function props({ bus = "--user", service, path, iface }, ...names) {
+  const out = await busctl(bus, "get-property", service, path, iface, ...names);
   const values = out.trim().split("\n").map((l) => JSON.parse(l).data);
   return Object.fromEntries(names.map((n, i) => [n, values[i]]));
 }
 
-const setProp = ({ service, path, iface }, name, signature, value) => busctl("set-property", service, path, iface, name, signature, String(value));
+const setProp = ({ bus = "--user", service, path, iface }, name, signature, value) => busctl(bus, "set-property", service, path, iface, name, signature, String(value));
 
 /** Is anyone serving this name on the bus? */
 const running = (service) =>
@@ -85,6 +88,8 @@ const plasma = {
   night: null,
   /** { on } */
   dnd: null,
+  /** { list: [profile names] in the service's order, active: name } */
+  power: null,
 };
 
 /** Wraps a loader so that signals arriving while it runs make it run once more, not pile up. */
@@ -137,7 +142,46 @@ const loadDnd = coalesced(async () => {
   }
 });
 
-const loadAll = () => Promise.all([loadDesktops(), loadNight(), loadDnd()]);
+const loadPower = coalesced(async () => {
+  try {
+    const p = await props(POWER, "ActiveProfile", "Profiles");
+    // each profile is a dictionary; its name is under "Profile"
+    plasma.power = { list: p.Profiles.map((x) => x.Profile?.data).filter(Boolean), active: p.ActiveProfile };
+  } catch (e) {
+    if (plasma.power) log(`power profiles not reachable: ${e.message}`);
+    plasma.power = null;
+  }
+});
+
+/** The system bus is only asked once a power-profile control is in use. */
+let powerUsed = false;
+
+const loadAll = () => Promise.all([loadDesktops(), loadNight(), loadDnd(), powerUsed && loadPower()]);
+
+/**
+ * Wraps a setter so that values arriving while it runs don't queue up: only the newest is sent.
+ * Turns come faster than busctl answers.
+ */
+function newestOnly(apply, after) {
+  let wanted = null;
+  const set = async (value) => {
+    wanted = value;
+    if (set.busy) return;
+    set.busy = true;
+    try {
+      while (wanted !== null) {
+        const next = wanted;
+        wanted = null;
+        await apply(next);
+      }
+    } finally {
+      set.busy = false;
+      after();
+    }
+  };
+  set.busy = false;
+  return set;
+}
 
 // ---------- events from Plasma ----------
 
@@ -188,7 +232,7 @@ function onBusMessage(m) {
   if (m.path === DESKTOPS.path) {
     const d = plasma.desktops;
     if (m.member === "currentChanged" && d?.list.some((x) => x.id === data[0])) {
-      if (switching) return; // our own steps on the way; the list is read again at the end
+      if (sendDesktop.busy) return; // our own steps on the way; the list is read again at the end
       d.current = data[0];
       return renderAll();
     }
@@ -200,27 +244,13 @@ function onBusMessage(m) {
 
 // ---------- virtual desktops ----------
 
-// turns come faster than busctl answers: only the newest target is sent
-let switching = false;
-let wanted = null;
+// afterwards the list is read again: KWin ignores an id it no longer has
+const sendDesktop = newestOnly((id) => setProp(DESKTOPS, "current", "s", id), loadDesktops);
 
-async function goTo(id) {
-  const d = plasma.desktops;
-  d.current = id; // shown at once; KWin's answer follows
+function goTo(id) {
+  plasma.desktops.current = id; // shown at once; KWin's answer follows
   renderAll();
-  wanted = id;
-  if (switching) return;
-  switching = true;
-  try {
-    while (wanted) {
-      const next = wanted;
-      wanted = null;
-      await setProp(DESKTOPS, "current", "s", next);
-    }
-  } finally {
-    switching = false;
-    loadDesktops(); // KWin ignores an id it no longer has
-  }
+  return sendDesktop(id);
 }
 
 /** The desktop a key's "Pressing goes to" means: a number, a name, or blank for the next one. */
@@ -251,6 +281,102 @@ async function desktopTurn(context, settings, ticks) {
   const to = Math.min(d.list.length - 1, Math.max(0, at + ticks));
   send({ event: "showFeedback", value: (to + 1) / d.list.length, caption: d.list[to].name });
   if (to !== at) await goTo(d.list[to].id);
+}
+
+// ---------- power profile ----------
+
+let powerMonitor = null;
+
+/**
+ * Watches the power-profiles service. `busctl monitor` can't: on the system bus only root may
+ * monitor. `gdbus monitor` (part of GLib) subscribes like any program, and also reports the
+ * service starting and stopping; whatever it prints, the profile is read again.
+ */
+function startPowerMonitor() {
+  powerMonitor = spawn("gdbus", ["monitor", "--system", "--dest", POWER.service, "--object-path", POWER.path], { stdio: ["ignore", "pipe", "pipe"] });
+  let missing = false;
+  powerMonitor.stdout.on("data", () => loadPower());
+  powerMonitor.stderr.on("data", (d) => logOnce(`gdbus monitor: ${String(d).trim()}`));
+  powerMonitor.on("error", (e) => {
+    missing = e.code === "ENOENT";
+    logOnce(`cannot run gdbus (${e.message}): a power profile changed elsewhere shows within a minute, not at once`);
+  });
+  powerMonitor.on("exit", () => {
+    if (!quitting && !missing) setTimeout(startPowerMonitor, 3000);
+  });
+}
+
+function usePower() {
+  if (powerUsed) return;
+  powerUsed = true;
+  startPowerMonitor();
+  loadPower();
+}
+
+const PROFILE_NAMES = { "power-saver": "Power Saver", balanced: "Balanced", performance: "Performance" };
+const profileName = (p) => PROFILE_NAMES[p] ?? p;
+
+// afterwards the profile is read again: the service may have refused
+const sendProfile = newestOnly((profile) => setProp(POWER, "ActiveProfile", "s", profile), loadPower);
+
+function setProfile(profile) {
+  plasma.power.active = profile; // shown at once; the service's answer follows
+  renderAll();
+  return sendProfile(profile);
+}
+
+async function powerPress(context, settings) {
+  await loadPower(); // what it is now, in case a change went unannounced
+  const p = plasma.power;
+  if (!p?.list.length) return notice(context, "Power profiles\nunavailable");
+  const chosen = String(settings?.press ?? "next");
+  if (chosen === "next") return setProfile(p.list[(p.list.indexOf(p.active) + 1) % p.list.length]);
+  if (!p.list.includes(chosen)) return notice(context, `No ${profileName(chosen)}\non this PC`);
+  if (chosen !== p.active) await setProfile(chosen);
+}
+
+/** Turning steps through the profiles and stops at the first and the last. */
+async function powerTurn(context, settings, ticks) {
+  const p = plasma.power;
+  if (!p?.list.length) return;
+  const at = Math.max(0, p.list.indexOf(p.active));
+  const to = Math.min(p.list.length - 1, Math.max(0, at + ticks));
+  send({ event: "showFeedback", value: (to + 1) / p.list.length, caption: profileName(p.list[to]) });
+  if (to !== at) await setProfile(p.list[to]);
+}
+
+// ---------- restarting the Plasma shell ----------
+
+const SHELL_UNIT = "plasma-plasmashell.service";
+const ARMED_FOR = 3_000;
+/** context -> the timer that disarms a "press again" key */
+const armed = new Map();
+
+/** Restarts plasmashell (panels, desktop, notifications); windows and programs stay open. */
+async function restartShell(context, settings) {
+  if ((settings?.confirm ?? "yes") === "yes" && !armed.has(context)) {
+    armed.set(
+      context,
+      setTimeout(() => {
+        armed.delete(context);
+        render(context);
+      }, ARMED_FOR),
+    );
+    return render(context);
+  }
+  clearTimeout(armed.get(context));
+  armed.delete(context);
+  // Plasma 6 runs its shell as a systemd user unit; restarting anything else could start a second shell
+  const active = await run("systemctl", ["--user", "is-active", "--quiet", SHELL_UNIT]).then(
+    () => true,
+    () => false,
+  );
+  if (!active) {
+    logOnce(`restart shell: ${SHELL_UNIT} isn't running, so Plasma wasn't started by systemd here; restart the shell with "plasmashell --replace" instead`);
+    return notice(context, "Shell isn't run\nby systemd");
+  }
+  notice(context, "Restarting…");
+  await run("systemctl", ["--user", "restart", SHELL_UNIT], 30_000);
 }
 
 // ---------- the keys ----------
@@ -289,6 +415,15 @@ function look(context, { action, settings }) {
       if (!d) return { title: "Notifications\nnot running", state: false };
       return { title: `Do Not Disturb\n${d.on ? "on" : "off"}`, state: d.on };
     }
+    case "power": {
+      const p = plasma.power;
+      if (!p?.list.length) return { title: "Power profiles\nunavailable", state: false };
+      // a key for one profile is on while that profile is the active one
+      return { title: `Power\n${profileName(p.active)}`, state: settings?.press === p.active };
+    }
+    case "restartshell":
+      if (armed.has(context)) return { title: "Press again\nto restart", state: true };
+      return { title: null, state: false };
     default:
       return { title: null, state: false };
   }
@@ -351,6 +486,10 @@ async function press(context, { action, settings }) {
         setTimeout(loadDnd, 500);
         return;
       }
+      case "power":
+        return await powerPress(context, settings);
+      case "restartshell":
+        return await restartShell(context, settings);
     }
   } catch (e) {
     log(`${action}: ${e.message}`);
@@ -391,6 +530,7 @@ ws.onmessage = ({ data }) => {
   const m = JSON.parse(data);
   switch (m.event) {
     case "willAppear":
+      if (m.action === "power") usePower();
       controls.set(m.context, { action: m.action, settings: m.settings ?? {} });
       shown.delete(m.context);
       render(m.context);
@@ -402,6 +542,7 @@ ws.onmessage = ({ data }) => {
     case "keyDown": {
       const control = { action: m.action, settings: m.settings ?? {} };
       controls.set(m.context, control);
+      if (m.action === "power") usePower();
       press(m.context, control);
       break;
     }
@@ -409,6 +550,10 @@ ws.onmessage = ({ data }) => {
       const control = { action: m.action, settings: m.settings ?? {} };
       controls.set(m.context, control);
       if (m.action === "desktops") desktopTurn(m.context, control.settings, m.ticks).catch((e) => log(`desktops: ${e.message}`));
+      if (m.action === "power") {
+        usePower();
+        powerTurn(m.context, control.settings, m.ticks).catch((e) => log(`power: ${e.message}`));
+      }
       break;
     }
     case "error":
@@ -421,5 +566,6 @@ ws.onmessage = ({ data }) => {
 ws.onclose = () => {
   quitting = true;
   monitor?.kill();
+  powerMonitor?.kill();
   process.exit(0);
 };

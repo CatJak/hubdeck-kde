@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stand-in for systemctl in the tests: records the command. The Plasma shell's unit counts as
+# running unless the file $FAKE_SYSTEMCTL_LOG.inactive exists.
+echo "$*" >> "${FAKE_SYSTEMCTL_LOG:?}"
+case "$*" in *is-active*) [ ! -e "$FAKE_SYSTEMCTL_LOG.inactive" ] ;; esac

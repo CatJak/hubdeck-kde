@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kde",
   "name": "KDE Plasma",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "command": "node plugin.js",
   "permissions": ["processes"],
   "actions": [
@@ -59,6 +59,46 @@
       "icon": "bell",
       "inputs": ["press"],
       "params": []
+    },
+    {
+      "id": "power",
+      "name": "Power profile",
+      "description": "Shows the power profile: Power Saver, Balanced or Performance. Press for the next one or one you choose; on a knob or the dial, turn to go through them.",
+      "icon": "zap",
+      "inputs": ["press", "turn"],
+      "params": [
+        {
+          "key": "press",
+          "label": "Pressing switches to",
+          "type": "select",
+          "default": "next",
+          "options": [
+            ["next", "The next profile"],
+            ["power-saver", "Power Saver"],
+            ["balanced", "Balanced"],
+            ["performance", "Performance"]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "restartshell",
+      "name": "Restart Plasma shell",
+      "description": "Restarts the panels, the desktop and notifications when they misbehave. Windows and programs stay open.",
+      "icon": "refresh-cw",
+      "inputs": ["press"],
+      "params": [
+        {
+          "key": "confirm",
+          "label": "Press twice to restart",
+          "type": "select",
+          "default": "yes",
+          "options": [
+            ["yes", "Yes"],
+            ["no", "No, restart on the first press"]
+          ]
+        }
+      ]
     }
   ]
 }

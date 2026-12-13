@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stand-in for gdbus in the tests: watches the private session bus where the plugin asks for the
+# system bus. Everything else is the real gdbus.
+for a in "$@"; do
+  shift
+  [ "$a" = "--system" ] && a="--session"
+  set -- "$@" "$a"
+done
+exec /usr/bin/gdbus "$@"

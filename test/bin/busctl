@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stand-in for busctl in the tests: the fake power-profiles service is on the private session bus,
+# so a call meant for the system bus goes there. Everything else is the real busctl.
+for a in "$@"; do
+  shift
+  [ "$a" = "--system" ] && a="--user"
+  set -- "$@" "$a"
+done
+exec /usr/bin/busctl "$@"
