@@ -98,6 +98,9 @@ Left out on purpose: screen brightness (the owner's HubDeck build does it throug
 
 ## When the owner tests
 
+The checklist is `docs/TESTING.md`: 29 numbered rows covering every action. The owner reports
+row numbers. Keep it in step with every action added or changed.
+
 Expect a list of what failed. The README's check commands map one to one onto the actions, so ask
 for the output of the matching command. Likely first failures: key titles too long, a shortcut
 name missing on the installed Plasma version (the key says "Shortcut missing" and the log names
