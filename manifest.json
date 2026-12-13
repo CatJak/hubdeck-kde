@@ -1,0 +1,64 @@
+{
+  "id": "io.github.catjak.kde",
+  "name": "KDE Plasma",
+  "version": "0.1.0",
+  "command": "node plugin.js",
+  "permissions": ["processes"],
+  "actions": [
+    {
+      "id": "shortcut",
+      "name": "Plasma shortcut",
+      "description": "Runs any of Plasma's global shortcuts by name: Overview, a screenshot, anything listed under Shortcuts in System Settings.",
+      "icon": "keyboard",
+      "inputs": ["press"],
+      "params": [
+        {
+          "key": "component",
+          "label": "Component",
+          "type": "text",
+          "default": "kwin",
+          "help": "The program that owns the shortcut, e.g. kwin, plasmashell, org.kde.spectacle.desktop."
+        },
+        {
+          "key": "shortcut",
+          "label": "Shortcut name",
+          "type": "text",
+          "default": "",
+          "help": "Its internal name, e.g. Overview. The README has the command that lists them."
+        }
+      ]
+    },
+    {
+      "id": "desktops",
+      "name": "Virtual desktops",
+      "description": "Shows the current desktop's name and its place, like 2/4. Press for the next desktop or one you choose; on a knob or the dial, turn to go through them.",
+      "icon": "layers",
+      "inputs": ["press", "turn"],
+      "params": [
+        {
+          "key": "go",
+          "label": "Pressing goes to",
+          "type": "text",
+          "default": "",
+          "help": "Blank: the next desktop. Or a desktop's number (1 is the first) or its name."
+        }
+      ]
+    },
+    {
+      "id": "nightlight",
+      "name": "Night Light",
+      "description": "Shows whether Night Light is on, suspended, or off in System Settings. Press to suspend or resume it.",
+      "icon": "moon",
+      "inputs": ["press"],
+      "params": []
+    },
+    {
+      "id": "dnd",
+      "name": "Do Not Disturb",
+      "description": "Shows whether Do Not Disturb is on. Press to turn it on until you turn it off, or off.",
+      "icon": "bell",
+      "inputs": ["press"],
+      "params": []
+    }
+  ]
+}
