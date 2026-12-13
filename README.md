@@ -9,7 +9,19 @@ A [HubDeck](https://github.com/Przemotar/hubdeck) plugin that puts KDE Plasma 6 
 | **Night Light** | Shows Night Light's colour temperature while it is on, `suspended`, or `off in Settings`. Press to suspend or resume it. |
 | **Do Not Disturb** | Shows whether Do Not Disturb is on, and is on with it. Press to turn it on until you turn it off, or off. |
 | **Power profile** | Shows the profile: Power Saver, Balanced or Performance. Press for the next one, or for one you choose; such a key is on while that profile is active. On a knob or the dial, turning goes through them. |
+| **Desktop dial** | For the dial: draws its round screen with the desktop's name and a ring with one segment per desktop. Turn to go through the desktops; press for the Overview, the grid of desktops, the bare desktop, or the next desktop. |
+| **Windows** | Press for one of KWin's window actions on the window in front (close, maximize, minimize, full screen, keep above, on all desktops, tile to a side, centre, move to the next screen or desktop) or a view (Overview, the grid, all windows, the bare desktop). |
+| **Screenshot** | Press for a Spectacle screenshot (a region, everything, the current screen, the window in front) or a recording (a region, the screen). |
+| **Activities** | Shows the current activity and its place, like `1/3`, in order of name. Press for the next one or one you name; turn to go through them. |
+| **Keyboard layout** | Shows the layout, like `US`. Press for the next layout, or one you choose by code (`de`), name or number; turn to go through them. |
+| **KRunner** | Press to open KRunner, empty or with a search already typed. |
+| **Clipboard** | Press to show Plasma's clipboard history, to clear it, or to copy a text you set (a signature, an address). |
+| **Lock, sleep, leave** | Press to lock the screen, to sleep (two presses), or to open Plasma's own log out, restart or shut down prompt, which still asks before doing it. |
 | **Restart Plasma shell** | Restarts the panels, the desktop and notifications when they misbehave; windows and programs stay open. Press once to arm it ("Press again to restart"), again within 3 seconds to restart. |
+
+![The Desktop dial: four desktops, two, eight, and KWin not running](docs/dial.png)
+
+(The picture uses a browser's font; on the deck HubDeck's own font is used.)
 
 ## Finding a shortcut's name
 
@@ -49,6 +61,9 @@ shows "Unknown shortcut" on the key; a component that doesn't exist shows "Unkno
   how Plasma 6 runs its shell on Fedora. If Plasma wasn't started by systemd, the key shows
   "Shell isn't run by systemd" and does nothing. While the shell restarts, the Do Not Disturb key
   shows "Notifications not running" for a moment.
+- **Windows and Screenshot** run fixed shortcut names, checked first: if this Plasma doesn't have
+  one (Spectacle isn't installed, a name changed), the key shows "Shortcut missing" and HubDeck's
+  log names it. **Plasma shortcut** can then run it under its real name.
 - **Typed, not picked.** HubDeck's settings are fixed when the plugin loads, so the shortcut name
   and the desktop are text you type, not lists.
 
@@ -56,7 +71,7 @@ shows "Unknown shortcut" on the key; a component that doesn't exist shows "Unkno
 
 - KDE Plasma 6 (the plugin uses KWin's and Plasma 6's D-Bus interfaces). X11 or Wayland.
 - Node 22 or later (`sudo dnf install nodejs` on Fedora).
-- `busctl` and `systemctl`, part of systemd, which Fedora and most distributions already have.
+- `busctl`, `systemctl` and `loginctl`, part of systemd, which Fedora and most distributions already have.
 - For **Power profile**: tuned-ppd (Fedora's default) or power-profiles-daemon, and `gdbus`, part
   of GLib (Fedora has it), to see changes made elsewhere at once.
 
@@ -74,8 +89,9 @@ The actions then appear under "What should it do?", in a group called **KDE Plas
 
 ## Not yet run on Plasma
 
-Everything was written from KDE's source (kwin, kglobalacceld, plasma-workspace, December 2026)
-and tested against a fake Plasma (see [Tests](#tests)), not on a real desktop. These commands
+The first four actions and the power profile were written from KDE's and tuned's source (kwin,
+kglobalacceld, plasma-workspace, December 2026); the rest from memory of KDE's interfaces. All of
+it was tested against a fake Plasma (see [Tests](#tests)), not on a real desktop. These commands
 check each thing the plugin relies on, on your PC. If one answers differently from what is written
 here, that is a bug to report.
 
@@ -161,6 +177,77 @@ systemctl --user is-active plasma-plasmashell.service
 systemctl --user restart plasma-plasmashell.service
 ```
 
+**Windows and Screenshot names.** Every name the two actions use should be in these two lists.
+From KWin: `Overview`, `Grid View`, `Show Desktop`, `ExposeAll`, `Window Close`,
+`Window Maximize`, `Window Minimize`, `Window Fullscreen`, `Window Above Other Windows`,
+`Window On All Desktops`, `Window Quick Tile Left` / `Right` / `Top` / `Bottom`,
+`Window Move Center`, `Window to Next Screen`, `Window to Next Desktop`,
+`Window to Previous Desktop`. From Spectacle: `RectangularRegionScreenShot`,
+`FullScreenScreenShot`, `CurrentMonitorScreenShot`, `ActiveWindowScreenShot`, `RecordRegion`,
+`RecordScreen`, `_launch`. These names are from memory of KDE's code, the least certain part of
+the plugin; a missing one only disables its own choice.
+
+```bash
+busctl --user --json=pretty call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component shortcutNames
+```
+
+```bash
+busctl --user --json=pretty call org.kde.kglobalaccel /component/org_kde_spectacle_desktop org.kde.kglobalaccel.Component shortcutNames
+```
+
+**Keyboard layout.** The first prints rows of code, label and name; the second the current one's
+number, from 0; the third switches to the second layout:
+
+```bash
+busctl --user --json=short call org.kde.keyboard /Layouts org.kde.KeyboardLayouts getLayoutsList
+```
+
+```bash
+busctl --user --json=short call org.kde.keyboard /Layouts org.kde.KeyboardLayouts getLayout
+```
+
+```bash
+busctl --user call org.kde.keyboard /Layouts org.kde.KeyboardLayouts setLayout u 1
+```
+
+**Activities.** The first prints rows starting with id and name; the second the current id:
+
+```bash
+busctl --user --json=short call org.kde.ActivityManager /ActivityManager/Activities org.kde.ActivityManager.Activities ListActivitiesWithInformation
+```
+
+```bash
+busctl --user --json=short call org.kde.ActivityManager /ActivityManager/Activities org.kde.ActivityManager.Activities CurrentActivity
+```
+
+**KRunner.** Should open KRunner with "konsole" typed:
+
+```bash
+busctl --user call org.kde.krunner /App org.kde.krunner.App query s "konsole"
+```
+
+**Clipboard.** The first should put "hello" on the clipboard; the second should list
+`show-on-mouse-pos` (the history pop-up) among plasmashell's names:
+
+```bash
+busctl --user call org.kde.klipper /klipper org.kde.klipper.klipper setClipboardContents s "hello"
+```
+
+```bash
+busctl --user --json=pretty call org.kde.kglobalaccel /component/plasmashell org.kde.kglobalaccel.Component shortcutNames
+```
+
+**Lock and leave.** The first locks the screen; the second should open the shut down prompt
+(cancel it); `promptLogout`, `promptReboot` and `promptAll` work the same way:
+
+```bash
+loginctl lock-session
+```
+
+```bash
+busctl --user call org.kde.LogoutPrompt /LogoutPrompt org.kde.LogoutPrompt promptShutDown
+```
+
 **Live updates.** Leave this running, then switch desktop, suspend Night Light and toggle Do Not
 Disturb with the mouse. Each should print a line (`currentChanged`, or `PropertiesChanged` with
 `inhibited` or `Inhibited` in it). Ctrl+C stops it.
@@ -175,11 +262,11 @@ in lines starting with `kde:`.
 
 ## How it works
 
-`plugin.js` talks to KWin, kglobalacceld (the shortcut service, which KWin loads) and Plasma's
-notification server over the D-Bus session bus with `busctl`, and listens for their signals with
+`plugin.js` talks to KWin, kglobalacceld (the shortcut service, which KWin loads), Plasma's
+notification server and the other services named above over the D-Bus session bus with `busctl`, and listens for their signals with
 one long-running `busctl monitor`. The power profile is on the system bus, where only root may
 run `busctl monitor`, so its changes are watched with `gdbus monitor`, started when a Power
-profile control is first used. HubDeck starts it and talks to it over a local WebSocket; see
+profile control is first used. `dial.js` draws the dial's screen as SVG. HubDeck starts it and talks to it over a local WebSocket; see
 HubDeck's `docs/PLUGINS.md`. No packages are needed to run it.
 
 Do Not Disturb goes through the shortcut and not through the notification server's `Inhibit` call,

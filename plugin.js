@@ -1,19 +1,26 @@
-// HubDeck plugin for KDE Plasma 6: run a global shortcut by name, virtual desktops, Night Light,
-// Do Not Disturb, the power profile and restarting the Plasma shell, on deck keys and knobs.
+// HubDeck plugin for KDE Plasma 6, on deck keys, knobs and the dial: global shortcuts by name,
+// window and screenshot shortcuts, virtual desktops (and a Desktop dial), activities, keyboard
+// layouts, Night Light, Do Not Disturb, the power profile, KRunner, the clipboard, locking and
+// leaving the session, and restarting the Plasma shell.
 //
-// Talks to KWin, kglobalacceld and Plasma's notification server over the D-Bus session bus, and
-// to the power-profiles service on the system bus, with `busctl`; restarts the shell with
-// `systemctl`. Needs Node 22 or later; no packages. See README.md.
+// Talks to KWin, kglobalacceld, Plasma and its services over the D-Bus session bus, and to the
+// power-profiles service on the system bus, with `busctl`; uses `systemctl` and `loginctl` for
+// the shell, sleep and the lock. `dial.js` draws the dial. Needs Node 22 or later; no packages.
+// See README.md.
 
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");
+const draw = require("./dial.js");
 
 const ACCEL = "org.kde.kglobalaccel";
 const KWIN = "org.kde.KWin";
 const DESKTOPS = { service: KWIN, path: "/VirtualDesktopManager", iface: "org.kde.KWin.VirtualDesktopManager" };
 const NIGHT = { service: "org.kde.KWin.NightLight", path: "/org/kde/KWin/NightLight", iface: "org.kde.KWin.NightLight" };
 const NOTES = { service: "org.freedesktop.Notifications", path: "/org/freedesktop/Notifications", iface: "org.freedesktop.Notifications" };
+// on Wayland KWin serves this itself
+const LAYOUTS = { service: "org.kde.keyboard", path: "/Layouts", iface: "org.kde.KeyboardLayouts" };
+const ACTIVITIES = { service: "org.kde.ActivityManager", path: "/ActivityManager/Activities", iface: "org.kde.ActivityManager.Activities" };
 // tuned-ppd on Fedora, or power-profiles-daemon; the only one on the system bus
 const POWER = { bus: "--system", service: "org.freedesktop.UPower.PowerProfiles", path: "/org/freedesktop/UPower/PowerProfiles", iface: "org.freedesktop.UPower.PowerProfiles" };
 
@@ -90,6 +97,10 @@ const plasma = {
   dnd: null,
   /** { list: [profile names] in the service's order, active: name } */
   power: null,
+  /** { list: [{ code, label, name }] in order, current: index } */
+  layouts: null,
+  /** { list: [{ id, name }] by name, current: id } */
+  activities: null,
 };
 
 /** Wraps a loader so that signals arriving while it runs make it run once more, not pile up. */
@@ -142,6 +153,31 @@ const loadDnd = coalesced(async () => {
   }
 });
 
+const loadLayouts = coalesced(async () => {
+  try {
+    const { service, path, iface } = LAYOUTS;
+    const [[rows], [current]] = await Promise.all([call(service, path, iface, "getLayoutsList"), call(service, path, iface, "getLayout")]);
+    // rows of (short name, display name, long name); the display name is blank unless one was set
+    plasma.layouts = { list: rows.map(([code, label, name]) => ({ code, label: label || code, name })), current };
+  } catch (e) {
+    if (plasma.layouts) log(`keyboard layouts not reachable: ${e.message}`);
+    plasma.layouts = null;
+  }
+});
+
+const loadActivities = coalesced(async () => {
+  try {
+    const { service, path, iface } = ACTIVITIES;
+    const [[rows], [current]] = await Promise.all([call(service, path, iface, "ListActivitiesWithInformation"), call(service, path, iface, "CurrentActivity")]);
+    // rows of (id, name, description, icon, state)
+    const list = rows.map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+    plasma.activities = { list, current };
+  } catch (e) {
+    if (plasma.activities) log(`activities not reachable: ${e.message}`);
+    plasma.activities = null;
+  }
+});
+
 const loadPower = coalesced(async () => {
   try {
     const p = await props(POWER, "ActiveProfile", "Profiles");
@@ -156,7 +192,16 @@ const loadPower = coalesced(async () => {
 /** The system bus is only asked once a power-profile control is in use. */
 let powerUsed = false;
 
-const loadAll = () => Promise.all([loadDesktops(), loadNight(), loadDnd(), powerUsed && loadPower()]);
+const loadAll = () => Promise.all([loadDesktops(), loadNight(), loadDnd(), loadLayouts(), loadActivities(), powerUsed && loadPower()]);
+
+/** What is watched on the session bus, and how each is read again. */
+const WATCHED = [
+  [DESKTOPS, loadDesktops],
+  [NIGHT, loadNight],
+  [NOTES, loadDnd],
+  [LAYOUTS, loadLayouts],
+  [ACTIVITIES, loadActivities],
+];
 
 /**
  * Wraps a setter so that values arriving while it runs don't queue up: only the newest is sent.
@@ -193,8 +238,10 @@ function startMonitor() {
     `type='signal',path='${DESKTOPS.path}',interface='${DESKTOPS.iface}'`,
     `type='signal',path='${NIGHT.path}',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'`,
     `type='signal',path='${NOTES.path}',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'`,
+    `type='signal',path='${LAYOUTS.path}',interface='${LAYOUTS.iface}'`,
+    `type='signal',path='${ACTIVITIES.path}',interface='${ACTIVITIES.iface}'`,
     // KWin or Plasma started, quit or restarted
-    ...[DESKTOPS, NIGHT, NOTES].map(({ service }) => `type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='${service}'`),
+    ...WATCHED.map(([{ service }]) => `type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='${service}'`),
   ];
   monitor = spawn("busctl", ["--user", "--json=short", "monitor", ...matches.map((m) => `--match=${m}`)], { stdio: ["ignore", "pipe", "pipe"] });
   let buffer = "";
@@ -224,9 +271,7 @@ function onBusMessage(m) {
   if (m.type !== "signal") return;
   const data = m.payload?.data ?? [];
   if (m.member === "NameOwnerChanged") {
-    if (data[0] === DESKTOPS.service) loadDesktops();
-    if (data[0] === NIGHT.service) loadNight();
-    if (data[0] === NOTES.service) loadDnd();
+    for (const [{ service }, load] of WATCHED) if (data[0] === service) load();
     return;
   }
   if (m.path === DESKTOPS.path) {
@@ -240,6 +285,16 @@ function onBusMessage(m) {
   }
   if (m.path === NIGHT.path && data[0] === NIGHT.iface) return void loadNight();
   if (m.path === NOTES.path && data[0] === NOTES.iface) return void loadDnd();
+  if (m.path === LAYOUTS.path) {
+    const l = plasma.layouts;
+    if (m.member === "layoutChanged" && l && data[0] < l.list.length) {
+      if (sendLayout.busy) return;
+      l.current = data[0];
+      return renderAll();
+    }
+    return void loadLayouts(); // the list changed
+  }
+  if (m.path === ACTIVITIES.path) return void loadActivities();
 }
 
 // ---------- virtual desktops ----------
@@ -274,13 +329,227 @@ async function desktopPress(context, settings) {
 }
 
 /** Turning steps through the desktops and stops at the first and the last. */
-async function desktopTurn(context, settings, ticks) {
+async function desktopTurn(context, settings, ticks, action) {
   const d = plasma.desktops;
   if (!d?.list.length) return;
   const at = Math.max(0, d.list.findIndex((x) => x.id === d.current));
   const to = Math.min(d.list.length - 1, Math.max(0, at + ticks));
-  send({ event: "showFeedback", value: (to + 1) / d.list.length, caption: d.list[to].name });
+  // the Desktop dial shows the desktop itself
+  if (action !== "desktopdial") send({ event: "showFeedback", value: (to + 1) / d.list.length, caption: d.list[to].name });
   if (to !== at) await goTo(d.list[to].id);
+}
+
+// ---------- keyboard layouts ----------
+
+const sendLayout = newestOnly((index) => call(LAYOUTS.service, LAYOUTS.path, LAYOUTS.iface, "setLayout", "u", index), loadLayouts);
+
+function setLayout(index) {
+  plasma.layouts.current = index;
+  renderAll();
+  return sendLayout(index);
+}
+
+/** The layout a key's "Pressing switches to" means: a number, a code like "de", or a full name. */
+function chosenLayout(l, settings) {
+  const go = String(settings?.go ?? "").trim().toLowerCase();
+  if (!go) return { blank: true };
+  if (/^\d+$/.test(go)) return { index: Number(go) <= l.list.length ? Number(go) - 1 : -1 };
+  return { index: l.list.findIndex((x) => [x.code, x.label, x.name].some((v) => v.toLowerCase() === go)) };
+}
+
+async function layoutPress(context, settings) {
+  const l = plasma.layouts;
+  if (!l?.list.length) return notice(context, "Layouts\nunavailable");
+  const { blank, index } = chosenLayout(l, settings);
+  if (blank) {
+    if (l.list.length < 2) return notice(context, "Only one\nlayout");
+    return setLayout((l.current + 1) % l.list.length);
+  }
+  if (index < 0) return notice(context, `No layout\n${short(String(settings.go), 14)}`);
+  await setLayout(index);
+}
+
+async function layoutTurn(context, settings, ticks) {
+  const l = plasma.layouts;
+  if (!l?.list.length) return;
+  const to = Math.min(l.list.length - 1, Math.max(0, l.current + ticks));
+  send({ event: "showFeedback", value: (to + 1) / l.list.length, caption: l.list[to].name });
+  if (to !== l.current) await setLayout(to);
+}
+
+// ---------- activities ----------
+
+const sendActivity = newestOnly((id) => call(ACTIVITIES.service, ACTIVITIES.path, ACTIVITIES.iface, "SetCurrentActivity", "s", id), loadActivities);
+
+function setActivity(id) {
+  plasma.activities.current = id;
+  renderAll();
+  return sendActivity(id);
+}
+
+const chosenActivity = (a, settings) => {
+  const go = String(settings?.go ?? "").trim().toLowerCase();
+  return go ? { activity: a.list.find((x) => x.name.toLowerCase() === go) } : { blank: true };
+};
+
+async function activityPress(context, settings) {
+  const a = plasma.activities;
+  if (!a?.list.length) return notice(context, "Activities\nunavailable");
+  const { blank, activity } = chosenActivity(a, settings);
+  if (blank) {
+    if (a.list.length < 2) return notice(context, "Only one\nactivity");
+    return setActivity(a.list[(a.list.findIndex((x) => x.id === a.current) + 1) % a.list.length].id);
+  }
+  if (!activity) return notice(context, `No activity\n${short(String(settings.go), 14)}`);
+  await setActivity(activity.id);
+}
+
+async function activityTurn(context, settings, ticks) {
+  const a = plasma.activities;
+  if (!a?.list.length) return;
+  const at = Math.max(0, a.list.findIndex((x) => x.id === a.current));
+  const to = Math.min(a.list.length - 1, Math.max(0, at + ticks));
+  send({ event: "showFeedback", value: (to + 1) / a.list.length, caption: a.list[to].name });
+  if (to !== at) await setActivity(a.list[to].id);
+}
+
+// ---------- shortcuts picked from a list ----------
+
+/** action -> the component and, per choice in its settings, the shortcut's name. */
+const PRESETS = {
+  window: {
+    component: "kwin",
+    fallback: "overview",
+    names: {
+      overview: "Overview",
+      grid: "Grid View",
+      showdesktop: "Show Desktop",
+      present: "ExposeAll",
+      close: "Window Close",
+      maximize: "Window Maximize",
+      minimize: "Window Minimize",
+      fullscreen: "Window Fullscreen",
+      above: "Window Above Other Windows",
+      alldesktops: "Window On All Desktops",
+      left: "Window Quick Tile Left",
+      right: "Window Quick Tile Right",
+      top: "Window Quick Tile Top",
+      bottom: "Window Quick Tile Bottom",
+      center: "Window Move Center",
+      nextscreen: "Window to Next Screen",
+      nextdesktop: "Window to Next Desktop",
+      prevdesktop: "Window to Previous Desktop",
+    },
+  },
+  screenshot: {
+    component: "org.kde.spectacle.desktop",
+    fallback: "region",
+    names: {
+      region: "RectangularRegionScreenShot",
+      full: "FullScreenScreenShot",
+      monitor: "CurrentMonitorScreenShot",
+      window: "ActiveWindowScreenShot",
+      recordregion: "RecordRegion",
+      recordscreen: "RecordScreen",
+      open: "_launch",
+    },
+  },
+};
+
+async function presetPress(context, action, settings) {
+  const { component, names, fallback } = PRESETS[action];
+  const name = names[settings?.do] ?? names[fallback];
+  const result = await invoke(component, name);
+  if (result === "done") return;
+  logOnce(`${action}: ${component} has no shortcut named "${name}" here (${result})`);
+  notice(context, "Shortcut\nmissing");
+}
+
+// ---------- KRunner, the clipboard, the session ----------
+
+async function krunnerPress(context, settings) {
+  const term = String(settings?.text ?? "").trim();
+  if (term) await call("org.kde.krunner", "/App", "org.kde.krunner.App", "query", "s", term);
+  else await call("org.kde.krunner", "/App", "org.kde.krunner.App", "toggleDisplay");
+}
+
+async function clipboardPress(context, settings) {
+  const klipper = ["org.kde.klipper", "/klipper", "org.kde.klipper.klipper"];
+  switch (settings?.do ?? "history") {
+    case "copy": {
+      const textToCopy = String(settings?.text ?? "");
+      if (!textToCopy) return notice(context, "Set a text\nto copy");
+      await call(...klipper, "setClipboardContents", "s", textToCopy);
+      return notice(context, "Copied");
+    }
+    case "clear":
+      await call(...klipper, "clearClipboardHistory");
+      return notice(context, "Cleared");
+    default:
+      // the clipboard's own pop-up, as Meta+V shows it
+      if ((await invoke("plasmashell", "show-on-mouse-pos")) !== "done") notice(context, "Shortcut\nmissing");
+  }
+}
+
+async function sessionPress(context, settings) {
+  const prompt = (member) => call("org.kde.LogoutPrompt", "/LogoutPrompt", "org.kde.LogoutPrompt", member);
+  switch (settings?.do ?? "lock") {
+    case "logout":
+      return void (await prompt("promptLogout"));
+    case "restart":
+      return void (await prompt("promptReboot"));
+    case "shutdown":
+      return void (await prompt("promptShutDown"));
+    case "all":
+      return void (await prompt("promptAll"));
+    case "sleep":
+      // no prompt comes with this one, so it takes two presses
+      if (!confirmed(context, "to sleep")) return;
+      return void (await run("systemctl", ["suspend"]));
+    default:
+      await run("loginctl", ["lock-session"]);
+  }
+}
+
+// ---------- the Desktop dial ----------
+//
+// Draws the round screen: the current desktop's name, its place, and a ring with one segment per
+// desktop. Turning goes through the desktops; a press runs one of KWin's views.
+
+/** context -> the picture last sent */
+const dialShown = new Map();
+/** context -> { uri, until } a short message over the picture */
+const dialOverlays = new Map();
+
+function renderDial(context) {
+  const overlay = dialOverlays.get(context);
+  const d = plasma.desktops;
+  let uri;
+  if (overlay && overlay.until > Date.now()) uri = overlay.uri;
+  else if (!d?.list.length) uri = draw.notice("KWin isn't running");
+  else uri = draw.desktops(d.list.map((x) => x.name), Math.max(0, d.list.findIndex((x) => x.id === d.current)));
+  if (dialShown.get(context) === uri) return;
+  if (!dialShown.has(context)) send({ event: "setTitle", context, title: "" }); // no label over the picture
+  dialShown.set(context, uri);
+  send({ event: "setImage", context, image: uri });
+}
+
+function dialOverlay(context, words, ms = 2000) {
+  dialOverlays.set(context, { uri: draw.notice(words), until: Date.now() + ms });
+  renderDial(context);
+  setTimeout(() => renderDial(context), ms + 50);
+}
+
+async function dialPress(context, settings) {
+  const d = plasma.desktops;
+  const what = settings?.press ?? "overview";
+  if (what === "nothing") return;
+  if (what === "next") {
+    if (!d?.list.length) return;
+    return goTo(d.list[(d.list.findIndex((x) => x.id === d.current) + 1) % d.list.length].id);
+  }
+  const name = { grid: "Grid View", showdesktop: "Show Desktop" }[what] ?? "Overview";
+  if ((await invoke("kwin", name)) !== "done") dialOverlay(context, "Shortcut missing");
 }
 
 // ---------- power profile ----------
@@ -349,23 +618,29 @@ async function powerTurn(context, settings, ticks) {
 
 const SHELL_UNIT = "plasma-plasmashell.service";
 const ARMED_FOR = 3_000;
-/** context -> the timer that disarms a "press again" key */
+/** context -> { what, timer } of a key waiting for its second press */
 const armed = new Map();
+
+/** False on a first press, which arms the key ("Press again to ..."); true on the second. */
+function confirmed(context, what) {
+  if (!armed.has(context)) {
+    const timer = setTimeout(() => {
+      armed.delete(context);
+      render(context);
+    }, ARMED_FOR);
+    armed.set(context, { what, timer });
+    render(context);
+    return false;
+  }
+  clearTimeout(armed.get(context).timer);
+  armed.delete(context);
+  render(context);
+  return true;
+}
 
 /** Restarts plasmashell (panels, desktop, notifications); windows and programs stay open. */
 async function restartShell(context, settings) {
-  if ((settings?.confirm ?? "yes") === "yes" && !armed.has(context)) {
-    armed.set(
-      context,
-      setTimeout(() => {
-        armed.delete(context);
-        render(context);
-      }, ARMED_FOR),
-    );
-    return render(context);
-  }
-  clearTimeout(armed.get(context));
-  armed.delete(context);
+  if ((settings?.confirm ?? "yes") === "yes" && !confirmed(context, "to restart")) return;
   // Plasma 6 runs its shell as a systemd user unit; restarting anything else could start a second shell
   const active = await run("systemctl", ["--user", "is-active", "--quiet", SHELL_UNIT]).then(
     () => true,
@@ -393,7 +668,22 @@ const short = (s, n = 22) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 function look(context, { action, settings }) {
   const note = notices.get(context);
   if (note && note.until > Date.now()) return { title: note.text, state: false };
+  if (armed.has(context)) return { title: `Press again\n${armed.get(context).what}`, state: true };
   switch (action) {
+    case "layout": {
+      const l = plasma.layouts;
+      const now = l?.list[l.current];
+      if (!now) return { title: "Layouts\nunavailable", state: false };
+      // a key for one layout is on while that layout is the current one
+      return { title: `${now.label.toUpperCase()}\n${short(now.name, 16)}`, state: chosenLayout(l, settings).index === l.current };
+    }
+    case "activities": {
+      const a = plasma.activities;
+      if (!a?.list.length) return { title: "Activities\nunavailable", state: false };
+      const at = a.list.findIndex((x) => x.id === a.current);
+      if (at < 0) return { title: `?/${a.list.length}`, state: false };
+      return { title: `${short(a.list[at].name, 14)}\n${at + 1}/${a.list.length}`, state: chosenActivity(a, settings).activity?.id === a.current };
+    }
     case "desktops": {
       const d = plasma.desktops;
       if (!d?.list.length) return { title: "KWin isn't\nrunning", state: false };
@@ -421,9 +711,6 @@ function look(context, { action, settings }) {
       // a key for one profile is on while that profile is the active one
       return { title: `Power\n${profileName(p.active)}`, state: settings?.press === p.active };
     }
-    case "restartshell":
-      if (armed.has(context)) return { title: "Press again\nto restart", state: true };
-      return { title: null, state: false };
     default:
       return { title: null, state: false };
   }
@@ -432,6 +719,7 @@ function look(context, { action, settings }) {
 function render(context) {
   const control = controls.get(context);
   if (!control) return;
+  if (control.action === "desktopdial") return renderDial(context);
   const now = look(context, control);
   const before = shown.get(context);
   if (before?.title !== now.title) send({ event: "setTitle", context, title: now.title });
@@ -490,6 +778,21 @@ async function press(context, { action, settings }) {
         return await powerPress(context, settings);
       case "restartshell":
         return await restartShell(context, settings);
+      case "layout":
+        return await layoutPress(context, settings);
+      case "activities":
+        return await activityPress(context, settings);
+      case "window":
+      case "screenshot":
+        return await presetPress(context, action, settings);
+      case "krunner":
+        return await krunnerPress(context, settings);
+      case "clipboard":
+        return await clipboardPress(context, settings);
+      case "session":
+        return await sessionPress(context, settings);
+      case "desktopdial":
+        return await dialPress(context, settings);
     }
   } catch (e) {
     log(`${action}: ${e.message}`);
@@ -533,11 +836,13 @@ ws.onmessage = ({ data }) => {
       if (m.action === "power") usePower();
       controls.set(m.context, { action: m.action, settings: m.settings ?? {} });
       shown.delete(m.context);
+      dialShown.delete(m.context);
       render(m.context);
       break;
     case "willDisappear":
       controls.delete(m.context);
       shown.delete(m.context);
+      dialShown.delete(m.context);
       break;
     case "keyDown": {
       const control = { action: m.action, settings: m.settings ?? {} };
@@ -549,7 +854,8 @@ ws.onmessage = ({ data }) => {
     case "dialRotate": {
       const control = { action: m.action, settings: m.settings ?? {} };
       controls.set(m.context, control);
-      if (m.action === "desktops") desktopTurn(m.context, control.settings, m.ticks).catch((e) => log(`desktops: ${e.message}`));
+      const turned = { desktops: desktopTurn, desktopdial: desktopTurn, layout: layoutTurn, activities: activityTurn }[m.action];
+      turned?.(m.context, control.settings, m.ticks, m.action).catch((e) => log(`${m.action}: ${e.message}`));
       if (m.action === "power") {
         usePower();
         powerTurn(m.context, control.settings, m.ticks).catch((e) => log(`power: ${e.message}`));

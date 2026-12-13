@@ -1,16 +1,20 @@
 {
   "id": "io.github.catjak.kde",
   "name": "KDE Plasma",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "command": "node plugin.js",
-  "permissions": ["processes"],
+  "permissions": [
+    "processes"
+  ],
   "actions": [
     {
       "id": "shortcut",
       "name": "Plasma shortcut",
       "description": "Runs any of Plasma's global shortcuts by name: Overview, a screenshot, anything listed under Shortcuts in System Settings.",
       "icon": "keyboard",
-      "inputs": ["press"],
+      "inputs": [
+        "press"
+      ],
       "params": [
         {
           "key": "component",
@@ -33,7 +37,10 @@
       "name": "Virtual desktops",
       "description": "Shows the current desktop's name and its place, like 2/4. Press for the next desktop or one you choose; on a knob or the dial, turn to go through them.",
       "icon": "layers",
-      "inputs": ["press", "turn"],
+      "inputs": [
+        "press",
+        "turn"
+      ],
       "params": [
         {
           "key": "go",
@@ -49,7 +56,9 @@
       "name": "Night Light",
       "description": "Shows whether Night Light is on, suspended, or off in System Settings. Press to suspend or resume it.",
       "icon": "moon",
-      "inputs": ["press"],
+      "inputs": [
+        "press"
+      ],
       "params": []
     },
     {
@@ -57,7 +66,9 @@
       "name": "Do Not Disturb",
       "description": "Shows whether Do Not Disturb is on. Press to turn it on until you turn it off, or off.",
       "icon": "bell",
-      "inputs": ["press"],
+      "inputs": [
+        "press"
+      ],
       "params": []
     },
     {
@@ -65,7 +76,10 @@
       "name": "Power profile",
       "description": "Shows the power profile: Power Saver, Balanced or Performance. Press for the next one or one you choose; on a knob or the dial, turn to go through them.",
       "icon": "zap",
-      "inputs": ["press", "turn"],
+      "inputs": [
+        "press",
+        "turn"
+      ],
       "params": [
         {
           "key": "press",
@@ -73,10 +87,22 @@
           "type": "select",
           "default": "next",
           "options": [
-            ["next", "The next profile"],
-            ["power-saver", "Power Saver"],
-            ["balanced", "Balanced"],
-            ["performance", "Performance"]
+            [
+              "next",
+              "The next profile"
+            ],
+            [
+              "power-saver",
+              "Power Saver"
+            ],
+            [
+              "balanced",
+              "Balanced"
+            ],
+            [
+              "performance",
+              "Performance"
+            ]
           ]
         }
       ]
@@ -86,7 +112,9 @@
       "name": "Restart Plasma shell",
       "description": "Restarts the panels, the desktop and notifications when they misbehave. Windows and programs stay open.",
       "icon": "refresh-cw",
-      "inputs": ["press"],
+      "inputs": [
+        "press"
+      ],
       "params": [
         {
           "key": "confirm",
@@ -94,8 +122,328 @@
           "type": "select",
           "default": "yes",
           "options": [
-            ["yes", "Yes"],
-            ["no", "No, restart on the first press"]
+            [
+              "yes",
+              "Yes"
+            ],
+            [
+              "no",
+              "No, restart on the first press"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "desktopdial",
+      "name": "Desktop dial",
+      "description": "For the dial: its round screen shows the current desktop's name and a ring with one segment per desktop. Turn to go through the desktops.",
+      "icon": "layers",
+      "inputs": [
+        "press",
+        "turn"
+      ],
+      "params": [
+        {
+          "key": "press",
+          "label": "Pressing does",
+          "type": "select",
+          "default": "overview",
+          "options": [
+            [
+              "overview",
+              "Overview"
+            ],
+            [
+              "grid",
+              "Grid of all desktops"
+            ],
+            [
+              "showdesktop",
+              "Show the desktop"
+            ],
+            [
+              "next",
+              "Next desktop"
+            ],
+            [
+              "nothing",
+              "Nothing"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "window",
+      "name": "Windows",
+      "description": "One of KWin's window actions for the window in front, or a view of all windows.",
+      "icon": "app-window",
+      "inputs": [
+        "press"
+      ],
+      "params": [
+        {
+          "key": "do",
+          "label": "Pressing does",
+          "type": "select",
+          "default": "overview",
+          "options": [
+            [
+              "overview",
+              "Overview"
+            ],
+            [
+              "grid",
+              "Grid of all desktops"
+            ],
+            [
+              "showdesktop",
+              "Show the desktop"
+            ],
+            [
+              "present",
+              "Show all windows"
+            ],
+            [
+              "close",
+              "Close the window"
+            ],
+            [
+              "maximize",
+              "Maximize"
+            ],
+            [
+              "minimize",
+              "Minimize"
+            ],
+            [
+              "fullscreen",
+              "Full screen"
+            ],
+            [
+              "above",
+              "Keep above others"
+            ],
+            [
+              "alldesktops",
+              "On all desktops"
+            ],
+            [
+              "left",
+              "Tile left"
+            ],
+            [
+              "right",
+              "Tile right"
+            ],
+            [
+              "top",
+              "Tile top"
+            ],
+            [
+              "bottom",
+              "Tile bottom"
+            ],
+            [
+              "center",
+              "Move to the centre"
+            ],
+            [
+              "nextscreen",
+              "Move to the next screen"
+            ],
+            [
+              "nextdesktop",
+              "Move to the next desktop"
+            ],
+            [
+              "prevdesktop",
+              "Move to the previous desktop"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "screenshot",
+      "name": "Screenshot",
+      "description": "Takes a screenshot or starts a recording with Spectacle.",
+      "icon": "camera",
+      "inputs": [
+        "press"
+      ],
+      "params": [
+        {
+          "key": "do",
+          "label": "Pressing takes",
+          "type": "select",
+          "default": "region",
+          "options": [
+            [
+              "region",
+              "A region you draw"
+            ],
+            [
+              "full",
+              "Everything"
+            ],
+            [
+              "monitor",
+              "The current screen"
+            ],
+            [
+              "window",
+              "The window in front"
+            ],
+            [
+              "recordregion",
+              "A recording of a region"
+            ],
+            [
+              "recordscreen",
+              "A recording of the screen"
+            ],
+            [
+              "open",
+              "Nothing: opens Spectacle"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "activities",
+      "name": "Activities",
+      "description": "Shows the current activity and its place, like 1/3. Press for the next activity or one you choose; on a knob or the dial, turn to go through them.",
+      "icon": "users",
+      "inputs": [
+        "press",
+        "turn"
+      ],
+      "params": [
+        {
+          "key": "go",
+          "label": "Pressing goes to",
+          "type": "text",
+          "default": "",
+          "help": "Blank: the next activity. Or an activity's name."
+        }
+      ]
+    },
+    {
+      "id": "layout",
+      "name": "Keyboard layout",
+      "description": "Shows the keyboard layout, like US. Press for the next layout or one you choose; on a knob or the dial, turn to go through them.",
+      "icon": "globe",
+      "inputs": [
+        "press",
+        "turn"
+      ],
+      "params": [
+        {
+          "key": "go",
+          "label": "Pressing switches to",
+          "type": "text",
+          "default": "",
+          "help": "Blank: the next layout. Or a layout's code (de), its name, or its number (1 is the first)."
+        }
+      ]
+    },
+    {
+      "id": "krunner",
+      "name": "KRunner",
+      "description": "Opens KRunner, Plasma's search and command bar, empty or with a search already typed.",
+      "icon": "search",
+      "inputs": [
+        "press"
+      ],
+      "params": [
+        {
+          "key": "text",
+          "label": "Search for",
+          "type": "text",
+          "default": "",
+          "help": "Blank: just open KRunner."
+        }
+      ]
+    },
+    {
+      "id": "clipboard",
+      "name": "Clipboard",
+      "description": "Shows Plasma's clipboard history, clears it, or copies a text you set.",
+      "icon": "clipboard-list",
+      "inputs": [
+        "press"
+      ],
+      "params": [
+        {
+          "key": "do",
+          "label": "Pressing does",
+          "type": "select",
+          "default": "history",
+          "options": [
+            [
+              "history",
+              "Show the clipboard history"
+            ],
+            [
+              "copy",
+              "Copy the text below"
+            ],
+            [
+              "clear",
+              "Clear the history"
+            ]
+          ]
+        },
+        {
+          "key": "text",
+          "label": "Text to copy",
+          "type": "multiline",
+          "default": ""
+        }
+      ]
+    },
+    {
+      "id": "session",
+      "name": "Lock, sleep, leave",
+      "description": "Locks the screen, puts the computer to sleep (press twice), or opens Plasma's log out, restart or shut down prompt.",
+      "icon": "power",
+      "inputs": [
+        "press"
+      ],
+      "params": [
+        {
+          "key": "do",
+          "label": "Pressing does",
+          "type": "select",
+          "default": "lock",
+          "options": [
+            [
+              "lock",
+              "Lock the screen"
+            ],
+            [
+              "sleep",
+              "Sleep (press twice)"
+            ],
+            [
+              "logout",
+              "Ask to log out"
+            ],
+            [
+              "restart",
+              "Ask to restart"
+            ],
+            [
+              "shutdown",
+              "Ask to shut down"
+            ],
+            [
+              "all",
+              "Show all the leave options"
+            ]
           ]
         }
       ]

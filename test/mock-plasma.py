@@ -8,6 +8,9 @@ On the bus it is started on (a private one, from dbus-run-session) it serves:
   org.kde.KWin.NightLight         /org/kde/KWin/NightLight
   org.freedesktop.Notifications   /org/freedesktop/Notifications (the Inhibited property)
   org.freedesktop.UPower.PowerProfiles   (on a real PC this one is on the system bus)
+  org.kde.keyboard                /Layouts
+  org.kde.ActivityManager         /ActivityManager/Activities
+  org.kde.krunner /App, org.kde.klipper /klipper, org.kde.LogoutPrompt /LogoutPrompt
 
 Like the real ones: invokeShortcut does nothing and returns no error for an unknown name;
 "Toggle Night Color" suspends or resumes Night Light and does nothing while it is disabled;
@@ -20,6 +23,8 @@ Commands on stdin:
   dnd <0|1>                    applet <0|1> (the Notifications applet, which owns the DND shortcut)
   profile <name>               the power profile changed elsewhere
   profiles <name> <name>...    the profiles this PC has
+  layout <index>               the keyboard layout changed elsewhere (0 = the first)
+  activity <id>                the activity changed elsewhere
   kwin <0|1>                   KWin quits / starts (takes the shortcuts and Night Light with it)
 Logs what the plugin does as "CALL <what> <args>" on stdout.
 Needs: pip install dbus-next
@@ -44,6 +49,10 @@ state = {
     "applet": True,
     "profile": "balanced",
     "profiles": ["power-saver", "balanced", "performance"],
+    "layouts": [["us", "", "English (US)"], ["de", "", "German"], ["pl", "PL2", "Polish"]],
+    "layout": 0,
+    "activities": [["a-work", "Work"], ["a-home", "Home"], ["a-games", "Games"]],
+    "activity": "a-home",
 }
 ifaces = {}
 
@@ -175,6 +184,105 @@ class PowerProfiles(ServiceInterface):
         return [{"Profile": Variant("s", p), "Driver": Variant("s", "tuned")} for p in state["profiles"]]
 
 
+class Keyboard(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.kde.KeyboardLayouts")
+
+    @method()
+    def getLayout(self) -> "u":
+        return state["layout"]
+
+    @method()
+    def getLayoutsList(self) -> "a(sss)":
+        return state["layouts"]
+
+    @method()
+    def setLayout(self, index: "u") -> "b":
+        log("layout", index)
+        if index >= len(state["layouts"]):
+            return False
+        state["layout"] = index
+        self.layoutChanged(index)
+        return True
+
+    @signal()
+    def layoutChanged(self, index) -> "u":
+        return index
+
+
+class Activities(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.kde.ActivityManager.Activities")
+
+    @method()
+    def CurrentActivity(self) -> "s":
+        return state["activity"]
+
+    @method()
+    def ListActivitiesWithInformation(self) -> "a(ssssi)":
+        return [[i, n, "", "activities", 2] for i, n in state["activities"]]
+
+    @method()
+    def SetCurrentActivity(self, id: "s") -> "b":
+        log("activity", id)
+        if id not in [a[0] for a in state["activities"]]:
+            return False
+        state["activity"] = id
+        self.CurrentActivityChanged(id)
+        return True
+
+    @signal()
+    def CurrentActivityChanged(self, id) -> "s":
+        return id
+
+
+class KRunner(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.kde.krunner.App")
+
+    @method()
+    def toggleDisplay(self):
+        log("krunner toggle")
+
+    @method()
+    def query(self, term: "s"):
+        log("krunner query", term)
+
+
+class Klipper(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.kde.klipper.klipper")
+
+    @method()
+    def setClipboardContents(self, s: "s"):
+        log("copy", s)
+
+    @method()
+    def clearClipboardHistory(self):
+        log("clearhistory")
+
+
+class LogoutPrompt(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.kde.LogoutPrompt")
+
+    @method()
+    def promptLogout(self):
+        log("promptLogout")
+
+    @method()
+    def promptReboot(self):
+        log("promptReboot")
+
+    @method()
+    def promptShutDown(self):
+        log("promptShutDown")
+
+    @method()
+    def promptAll(self):
+        log("promptAll")
+
+
 async def stdin_lines():
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
@@ -192,9 +300,9 @@ async def main():
     ifaces.update(desktops=Desktops(), night=NightLight(), notes=NotificationServer(), power=PowerProfiles())
     kwin.export("/VirtualDesktopManager", ifaces["desktops"])
     kwin.export("/org/kde/KWin/NightLight", ifaces["night"])
-    kwin.export("/component/kwin", Component("kwin", lambda: ["Toggle Night Color", "Overview", "Window Close", "Expose"]))
-    kwin.export("/component/plasmashell", Component("plasmashell", lambda: ["show dashboard"] + (["toggle do not disturb"] if state["applet"] else [])))
-    kwin.export("/component/org_kde_spectacle_desktop", Component("org.kde.spectacle.desktop", lambda: ["RectangularRegionScreenShot"]))
+    kwin.export("/component/kwin", Component("kwin", lambda: ["Toggle Night Color", "Overview", "Grid View", "Window Close", "Window Quick Tile Left", "Expose"]))
+    kwin.export("/component/plasmashell", Component("plasmashell", lambda: ["show dashboard", "show-on-mouse-pos"] + (["toggle do not disturb"] if state["applet"] else [])))
+    kwin.export("/component/org_kde_spectacle_desktop", Component("org.kde.spectacle.desktop", lambda: ["_launch", "RectangularRegionScreenShot", "FullScreenScreenShot"]))
     for name in KWIN_NAMES:
         await kwin.request_name(name)
 
@@ -205,6 +313,16 @@ async def main():
     system = await MessageBus().connect()
     system.export("/org/freedesktop/UPower/PowerProfiles", ifaces["power"])
     await system.request_name("org.freedesktop.UPower.PowerProfiles")
+
+    more = await MessageBus().connect()
+    ifaces.update(keyboard=Keyboard(), activities=Activities())
+    more.export("/Layouts", ifaces["keyboard"])
+    more.export("/ActivityManager/Activities", ifaces["activities"])
+    more.export("/App", KRunner())
+    more.export("/klipper", Klipper())
+    more.export("/LogoutPrompt", LogoutPrompt())
+    for name in ["org.kde.keyboard", "org.kde.ActivityManager", "org.kde.krunner", "org.kde.klipper", "org.kde.LogoutPrompt"]:
+        await more.request_name(name)
 
     print("READY", flush=True)
     desktops = ifaces["desktops"]
@@ -242,6 +360,12 @@ async def main():
             case ["profiles", *names]:
                 state["profiles"] = names
                 ifaces["power"].emit_properties_changed({"Profiles": ifaces["power"].Profiles})
+            case ["layout", index]:
+                state["layout"] = int(index)
+                ifaces["keyboard"].layoutChanged(int(index))
+            case ["activity", id]:
+                state["activity"] = id
+                ifaces["activities"].CurrentActivityChanged(id)
             case ["kwin", "0"]:
                 for name in KWIN_NAMES:
                     await kwin.release_name(name)

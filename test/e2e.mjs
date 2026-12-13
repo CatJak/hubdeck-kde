@@ -39,6 +39,7 @@ await until(() => mockOut.includes("READY"), "the fake Plasma");
 const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
 await new Promise((r) => wss.once("listening", r));
 const titles = {};
+const images = {};
 const states = {};
 const feedback = [];
 let socket;
@@ -51,6 +52,7 @@ wss.on("connection", (ws) => {
       assert.equal(m.plugin, "io.github.catjak.kde");
     }
     if (m.event === "setTitle") titles[m.context] = m.title;
+    if (m.event === "setImage") images[m.context] = Buffer.from(m.image.split(",")[1], "base64").toString();
     if (m.event === "setState") states[m.context] = m.state;
     if (m.event === "showFeedback") feedback.push(m);
     if (m.event === "log") console.log("  plugin log:", m.message);
@@ -82,12 +84,34 @@ const keys = {
   "knobs.1": ["power", {}],
   "keys.13": ["restartshell", {}],
   "keys.14": ["restartshell", { confirm: "no" }],
+  dial: ["desktopdial", {}],
+  "h2/dial": ["desktopdial", { press: "next" }],
+  "keys.15": ["window", { do: "left" }],
+  "keys.16": ["window", { do: "maximize" }],
+  "keys.17": ["screenshot", {}],
+  "keys.18": ["activities", {}],
+  "keys.19": ["activities", { go: "work" }],
+  "keys.20": ["layout", {}],
+  "keys.21": ["layout", { go: "pl" }],
+  "keys.22": ["layout", { go: "fr" }],
+  "knobs.2": ["layout", {}],
+  "keys.23": ["krunner", {}],
+  "keys.24": ["krunner", { text: "konsole" }],
+  "keys.25": ["clipboard", {}],
+  "keys.26": ["clipboard", { do: "copy", text: "-- \nBest regards" }],
+  "keys.27": ["clipboard", { do: "clear" }],
+  "keys.28": ["session", {}],
+  "keys.29": ["session", { do: "sleep" }],
+  "keys.30": ["session", { do: "shutdown" }],
+  "keys.31": ["session", { do: "all" }],
 };
 const toHubDeck = (m) => socket.send(JSON.stringify(m));
 for (const [context, [action, settings]] of Object.entries(keys)) toHubDeck({ event: "willAppear", action, context, settings });
 const press = (context) => toHubDeck({ event: "keyDown", action: keys[context][0], context, settings: keys[context][1] });
 const turn = (context, ticks) => toHubDeck({ event: "dialRotate", action: keys[context][0], context, settings: keys[context][1], ticks });
 const title = (context, want, what) => until(() => titles[context] === want, () => `${context} to read ${JSON.stringify(want)} (${what}); it reads ${JSON.stringify(titles[context])}`);
+const shows = (context, what, ...words) =>
+  until(() => words.every((w) => images[context]?.includes(w)), () => `${context} to show ${words.join(", ")} (${what}); it shows ${JSON.stringify((images[context] ?? "").match(/>[^<]+</g)?.map((s) => s.slice(1, -1)))}`);
 const state = (context, want, what) => until(() => states[context] === want, `${context} to be ${want ? "on" : "off"} (${what})`);
 const called = (text) => until(() => mockOut.split("\n").includes(`CALL ${text}`), `Plasma to get "${text}"`);
 const calls = (text) => mockOut.split("\n").filter((l) => l === `CALL ${text}`).length;
@@ -328,9 +352,127 @@ try {
     rmSync(`${systemctlLog}.inactive`);
   });
 
+  // ---- the Desktop dial ----
+  await step("dial: shows the desktop, with no label over it", async () => {
+    await plasma("current 3");
+    await shows("dial", "start", ">Chat<", ">3 / 4<", ">DESKTOP<");
+    assert.equal(titles["dial"], "");
+    assert.equal((images["dial"].match(/<path /g) ?? []).length, 4, "one segment per desktop");
+  });
+  await step("dial: turning goes through the desktops", async () => {
+    turn("dial", 1);
+    await shows("dial", "one forward", ">Games<", ">4 / 4<");
+    await called("current id-new5");
+    turn("dial", -3);
+    await shows("dial", "three back", ">Main<", ">1 / 4<");
+    await shows("h2/dial", "the other dial follows", ">Main<");
+  });
+  await step("dial: a press opens the Overview, or does what it is set to", async () => {
+    const before = calls("invoke kwin Overview");
+    press("dial");
+    await until(() => calls("invoke kwin Overview") === before + 1, "the Overview");
+    press("h2/dial");
+    await shows("dial", "next desktop", ">Web<", ">2 / 4<");
+  });
+
+  // ---- windows and screenshots ----
+  await step("windows: a press runs KWin's shortcut for it", async () => {
+    press("keys.15");
+    await called("invoke kwin Window Quick Tile Left");
+  });
+  await step("windows: a shortcut this Plasma doesn't have says so", async () => {
+    press("keys.16");
+    await title("keys.16", "Shortcut\nmissing", "pressed");
+    assert.equal(calls("invoke kwin Window Maximize"), 0);
+  });
+  await step("screenshot: a press asks Spectacle for a region", async () => {
+    press("keys.17");
+    await called("invoke org.kde.spectacle.desktop RectangularRegionScreenShot");
+  });
+
+  // ---- activities ----
+  await step("activities: the key shows the current one and its place, by name", () => title("keys.18", "Home\n2/3", "start"));
+  await step("activities: a press goes to the next, a key for one goes there", async () => {
+    press("keys.18");
+    await called("activity a-work");
+    await title("keys.18", "Work\n3/3", "pressed");
+    await state("keys.19", true, "on Work");
+    press("keys.18");
+    await title("keys.18", "Games\n1/3", "around to the first");
+    press("keys.19");
+    await title("keys.19", "Work\n3/3", "pressed");
+  });
+  await step("activities: a change made elsewhere shows at once", async () => {
+    await plasma("activity a-home");
+    await title("keys.18", "Home\n2/3", "switched elsewhere");
+  });
+
+  // ---- keyboard layout ----
+  await step("layout: the key shows the layout", async () => {
+    await title("keys.20", "US\nEnglish (US)", "start");
+    assert.equal(states["keys.21"], false);
+  });
+  await step("layout: a press goes to the next, a key for one switches to it", async () => {
+    press("keys.20");
+    await called("layout 1");
+    await title("keys.20", "DE\nGerman", "pressed");
+    press("keys.21");
+    await called("layout 2");
+    await title("keys.21", "PL2\nPolish", "a layout with its own label");
+    await state("keys.21", true, "on Polish");
+  });
+  await step("layout: a change made elsewhere shows at once", async () => {
+    await plasma("layout 0");
+    await title("keys.20", "US\nEnglish (US)", "switched from the tray");
+  });
+  await step("layout: turning goes through the layouts", async () => {
+    turn("knobs.2", 2);
+    await title("knobs.2", "PL2\nPolish", "two forward");
+    await until(() => feedback.at(-1)?.caption === "Polish", "the dial to show Polish");
+  });
+  await step("layout: a layout that isn't set up says so", async () => {
+    press("keys.22");
+    await title("keys.22", "No layout\nfr", "pressed");
+  });
+
+  // ---- KRunner, the clipboard, the session ----
+  await step("krunner: a press opens it, empty or with a search", async () => {
+    press("keys.23");
+    await called("krunner toggle");
+    press("keys.24");
+    await called("krunner query konsole");
+  });
+  await step("clipboard: shows the history, copies a text that starts with dashes, clears", async () => {
+    press("keys.25");
+    await called("invoke plasmashell show-on-mouse-pos");
+    press("keys.26");
+    await until(() => mockOut.includes("CALL copy -- \nBest regards"), "the text to be copied");
+    await title("keys.26", "Copied", "pressed");
+    press("keys.27");
+    await called("clearhistory");
+  });
+  await step("session: lock, and the leave prompts", async () => {
+    press("keys.28");
+    await until(() => systemctl().includes("loginctl lock-session"), "the lock");
+    press("keys.30");
+    await called("promptShutDown");
+    press("keys.31");
+    await called("promptAll");
+  });
+  await step("session: sleep needs a second press", async () => {
+    press("keys.29");
+    await title("keys.29", "Press again\nto sleep", "armed");
+    assert.ok(!systemctl().includes("suspend"), "not yet");
+    press("keys.29");
+    await until(() => systemctl().includes("suspend"), "the sleep");
+    await title("keys.29", null, "after");
+  });
+
   // ---- KWin coming and going ----
   await step("KWin quitting is noticed at once", async () => {
+    await plasma("current 3");
     await plasma("kwin 0");
+    await shows("dial", "KWin gone", "KWin");
     await title("keys.5", "KWin isn't\nrunning", "KWin gone");
     await title("keys.9", "Night Light\nunavailable", "KWin gone");
     press("keys.0");
