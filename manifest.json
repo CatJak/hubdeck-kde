@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kde",
   "name": "KDE Plasma",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "command": "node plugin.js",
   "permissions": [
     "processes"
@@ -260,6 +260,46 @@
             [
               "prevdesktop",
               "Move to the previous desktop"
+            ],
+            [
+              "prevscreen",
+              "Move to the previous screen"
+            ],
+            [
+              "focusleft",
+              "Switch to the window on the left"
+            ],
+            [
+              "focusright",
+              "Switch to the window on the right"
+            ],
+            [
+              "focusup",
+              "Switch to the window above"
+            ],
+            [
+              "focusdown",
+              "Switch to the window below"
+            ],
+            [
+              "focusscreen",
+              "Switch to the next screen"
+            ],
+            [
+              "walk",
+              "Next window (as Alt+Tab)"
+            ],
+            [
+              "kill",
+              "Kill a window (click it)"
+            ],
+            [
+              "invert",
+              "Invert the screen's colours"
+            ],
+            [
+              "invertwindow",
+              "Invert the window's colours"
             ]
           ]
         }
@@ -455,6 +495,97 @@
           ]
         }
       ]
+    },
+    {
+      "id": "clipdial",
+      "name": "Clipboard dial",
+      "description": "For the dial: its round screen shows one entry of the clipboard's history. Turn to go through the history, press to make the entry shown the current clipboard.",
+      "icon": "clipboard-paste",
+      "inputs": [
+        "press",
+        "turn"
+      ],
+      "params": []
+    },
+    {
+      "id": "keepawake",
+      "name": "Keep awake",
+      "description": "Press to stop the PC from sleeping and the screen from turning off or locking by itself; press again to allow it. Ends when HubDeck quits.",
+      "icon": "eye",
+      "inputs": [
+        "press"
+      ],
+      "params": []
+    },
+    {
+      "id": "battery",
+      "name": "Battery",
+      "description": "Shows the battery's charge and whether it is charging. The key turns on while the battery runs low.",
+      "icon": "zap",
+      "inputs": [
+        "press"
+      ],
+      "params": [
+        {
+          "key": "low",
+          "label": "Low at (%)",
+          "type": "number",
+          "default": 20,
+          "min": 1,
+          "max": 99,
+          "help": "The key shows its \"on\" look at or below this charge, while on battery."
+        }
+      ]
+    },
+    {
+      "id": "wifi",
+      "name": "Wi-Fi",
+      "description": "Shows whether Wi-Fi is on. Press to turn it off or on.",
+      "icon": "radio",
+      "inputs": [
+        "press"
+      ],
+      "params": []
+    },
+    {
+      "id": "bluetooth",
+      "name": "Bluetooth",
+      "description": "Shows whether Bluetooth is on. Press to turn it off or on.",
+      "icon": "headphones",
+      "inputs": [
+        "press"
+      ],
+      "params": []
+    },
+    {
+      "id": "screenoff",
+      "name": "Screen off",
+      "description": "Turns the screens off until you move the mouse or press a key.",
+      "icon": "eye-off",
+      "inputs": [
+        "press"
+      ],
+      "params": []
+    },
+    {
+      "id": "display",
+      "name": "Display switch",
+      "description": "Opens Plasma's screen chooser, as Meta+P does: this screen only, extend, mirror.",
+      "icon": "monitor",
+      "inputs": [
+        "press"
+      ],
+      "params": []
+    },
+    {
+      "id": "notifications",
+      "name": "Notification count",
+      "description": "Counts the notifications that came in and weren't dismissed. Press to start the count again.",
+      "icon": "message-square",
+      "inputs": [
+        "press"
+      ],
+      "params": []
     }
   ]
 }

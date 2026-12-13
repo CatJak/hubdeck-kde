@@ -1,6 +1,6 @@
 # Handoff: adding more features
 
-Written 2026-12-13, at version 0.4.1 (14 actions, 57 end-to-end checks). The owner is away from
+Written 2026-12-13, at version 0.5.0 (22 actions, 74 end-to-end checks). The owner is away from
 the PC and wants more features built first, then one round of testing on real hardware. So:
 build against the fakes, verify every interface in KDE's source, and keep the README's check
 commands complete, because those commands are how the owner tests.
@@ -19,15 +19,36 @@ knobs, faders, a dial with a round 240x240 screen).
 | `dnd` | Shortcut `toggle do not disturb` (plasmashell); state from `Inhibited` | plasma-workspace notifications applet |
 | `power` | `ActiveProfile` on the system bus | tuned ppd, by the owner; not re-read |
 | `restartshell` | `systemctl --user restart plasma-plasmashell.service` | unit file exists in plasma-workspace |
-| `window` | 18 fixed kwin shortcut names | every name found in kwin `useractions.cpp` and effects |
+| `window` | 28 fixed kwin shortcut names | every name found in kwin `useractions.cpp`, `tabbox/tabbox.cpp` (`Walk Through Windows`: with no modifier held it goes one window on, no switcher) and `plugins/invert/invert.cpp` |
 | `screenshot` | Spectacle shortcut names, component `org.kde.spectacle.desktop` | spectacle `ShortcutActions.cpp` |
 | `activities` | `org.kde.ActivityManager` | kactivitymanagerd XML |
 | `layout` | `org.kde.keyboard /Layouts` | kwin `keyboard_layout.cpp` |
 | `krunner` | `org.kde.krunner /App` `query`, `toggleDisplay` | plasma-workspace krunner XML |
 | `clipboard` | `org.kde.klipper /klipper`; history pop-up is shortcut `show-on-mouse-pos` in component `org.kde.klipper` | plasma-workspace `klipper.cpp` |
+| `clipdial` | klipper `getClipboardHistoryMenu`, `getClipboardHistoryItem(i)`, `setClipboardContents`, signal `clipboardHistoryUpdated` | plasma-workspace `klipper/klipper.h`, `klipper.cpp`; a picture's entry is `▨ WxH` (`historymodel.cpp`) |
+| `keepawake` | child `systemd-inhibit --what=idle:sleep --mode=block tail --pid=<plugin> -f /dev/null`, in its own process group | powerdevil `powerdevilpolicyagent.cpp`: it lists logind's block inhibitors and maps `sleep` and `idle` to its own |
+| `battery` | system bus `org.freedesktop.UPower`, DisplayDevice: `IsPresent`, `Percentage`, `State` | powerdevil's copy of `org.freedesktop.UPower.Device.xml`; solid's upower backend |
+| `wifi` | system bus NetworkManager `WirelessEnabled` (read-write), `WirelessHardwareEnabled` | networkmanager-qt introspection XML and `manager.cpp` (Plasma's switch writes the same property) |
+| `bluetooth` | system bus BlueZ: adapters from `GetManagedObjects`, `Adapter1.Powered`; `rfkill unblock bluetooth` when powering fails | bluez-qt `org.bluez.Adapter1.xml`, `rfkill.cpp`; bluedevil applet `main.qml` (its switch blocks rfkill and sets `powered`) |
+| `screenoff` | shortcut `Turn Off Screen`, component `org_kde_powerdevil` | powerdevil `actions/bundled/dpms.cpp`, `powerdevilapp.cpp` |
+| `display` | `org.kde.kscreen.osdService /org/kde/kscreen/osdService showActionSelector`, D-Bus activated | kscreen `osd/` (XML, `osdmanager.cpp`, CMake service file) |
+| `notifications` | monitor: `Notify` calls, the server's `method_return` (the id), `NotificationClosed`; reason 1 (timed out) stays counted | plasma-workspace `libnotificationmanager` `server.cpp`, `server_p.cpp`, `abstractnotificationsmodel.cpp` |
 | `session` | `loginctl lock-session`, `systemctl suspend`, `org.kde.LogoutPrompt` | logout-greeter XML |
 
-Not verifiable without the PC: that `busctl --system monitor` is refused for a normal user (the
+Not built, by the owner's choice during the 0.5.0 session: the keyboard backlight. Its interface
+was read (powerdevil: shortcuts `Toggle Keyboard Backlight`, `Increase/Decrease Keyboard
+Brightness`; object `/org/kde/Solid/PowerManagement/Actions/KeyboardBrightnessControl`, which
+exists only on a PC with a backlight). Don't add it unless asked.
+
+Not verifiable without the PC, new in 0.5.0: that `busctl monitor` on dbus-broker (Fedora)
+delivers `method_return` for a match with `sender='org.freedesktop.Notifications'` (it does on
+dbus-daemon, which the tests use; without it the count only falls on a press); that setting
+`WirelessEnabled` and `Powered` needs no password (polkit); that `rfkill` works for a normal user
+(bluez-qt writes `/dev/rfkill` as the user, so it should); that real `systemd-inhibit` ends when
+its process group is killed (the tests use a stand-in that `exec`s the command); how the
+Clipboard dial's three lines of 15 characters fit the round screen.
+
+Not verifiable without the PC, from before: that `busctl --system monitor` is refused for a normal user (the
 reason `power` uses `gdbus monitor`), that setting the power profile needs no password, how
 titles fit on keys, the dial's font, and HubDeck loading `manifest.json` at all.
 
@@ -49,7 +70,12 @@ titles fit on keys, the dial's font, and HubDeck loading `manifest.json` at all.
   Do Not Disturb inhibition when its caller disconnects, and a `busctl` call disconnects at
   once. Use a shortcut, or a child process the plugin keeps alive.
 - **The system bus**: `busctl --system` for calls; `gdbus monitor --system` for signals, started
-  only once a control needs it (`usePower`).
+  only once a control needs it (`useSystem`).
+- **The system bus, generally**: one entry in `SYSTEM` per action (target, loader, lines of the
+  monitor to skip); `useSystem(action)` starts its `gdbus monitor` and first read once a control
+  of that action appears.
+- **Don't await a `coalesced` loader for a fresh value**: it returns at once while another run is
+  in progress. Read directly where the value is needed straight after a change.
 - **Dangerous presses take two** (`confirmed(context, "to sleep")`).
 - **Key texts**: two short lines, the first is the main label; `null` gives the profile's own
   label back. Problems go on the key in plain words and, once, into HubDeck's log (`logOnce`).
@@ -66,6 +92,7 @@ titles fit on keys, the dial's font, and HubDeck loading `manifest.json` at all.
    CatJak/hubdeck; param types: text, multiline, number, select; `help` is allowed).
 3. Add the fake service to `test/mock-plasma.py` with a stdin command for "changed elsewhere".
    Don't name an attribute `name` on a `ServiceInterface`: it is the interface's name.
+   Every component's shortcuts go on the fake's connection that owns `org.kde.kglobalaccel`.
 4. Add checks to `test/e2e.mjs`: the first look, a press, a change made elsewhere, what the key
    says when the service or shortcut is missing.
 5. A new command-line tool gets a stand-in in `test/bin` (they record to `FAKE_SYSTEMCTL_LOG`).
@@ -76,32 +103,30 @@ titles fit on keys, the dial's font, and HubDeck loading `manifest.json` at all.
 
 ## Features to add
 
-Ordered by how useful and how safe. "Read" means the interface was seen in source on
-2026-12-13; everything else must be read first.
+The first eight of the earlier list are built (0.5.0), all but the keyboard backlight. What is left, ordered by how useful and
+how safe; all of it must be read in source first.
 
 | Feature | How | Known |
 |---|---|---|
-| More kwin shortcuts in `window` | Add to `PRESETS.window`: `Invert`, `InvertWindow`, `Kill Window`, `Switch Window Left/Right/Up/Down`, `Switch to Next Screen`, `Window to Previous Screen`, `Walk Through Windows` | First six groups read; the last two not |
-| Clipboard history on the dial | `getClipboardHistoryMenu()` gives the entries, `getClipboardHistoryItem(i)` one of them, `setClipboardContents(s)` puts one back; signal `clipboardHistoryUpdated`. Turn to go through, press to make it current. Draw in `dial.js` | Methods read in `klipper.h` |
-| Keep awake | Idle and sleep inhibition ends with its caller, so keep a child alive: `systemd-inhibit --what=idle:sleep sleep infinity`, killed on the next press and when the plugin quits | Whether PowerDevil honours logind idle inhibitors: not read (powerdevil) |
-| Battery key | System bus `org.freedesktop.UPower`, `/org/freedesktop/UPower/devices/DisplayDevice`: `Percentage`, `State`, `IsPresent`; watch with `gdbus monitor` like `power` | Standard UPower; not re-read |
-| Wi-Fi and Bluetooth switches | NetworkManager `WirelessEnabled` (system bus, writable); BlueZ `Adapter1.Powered`, or bluedevil's own toggle | Not read; polkit behaviour unknown |
-| Screen off, keyboard backlight | PowerDevil shortcuts in component `org_kde_powerdevil` and its `/org/kde/Solid/PowerManagement/Actions/...` objects | Not read |
-| Display switch (the Meta+P chooser) | kscreen's OSD service | Not read |
-| Notification count on a key | Watch `Notify` and `NotificationClosed` on `org.freedesktop.Notifications` with the monitor; the server has no "list" call | The template plugin already watches `CloseNotification` this way |
 | Window title or app on a key, focus an app | Needs a KWin script loaded through `org.kde.KWin /Scripting` that calls back over D-Bus | Not read; the largest item |
 | Mic mute, volume | Shortcuts in component `kmix` | Not read; HubDeck may already do these |
 | Run-time dropdowns | Needs a change in HubDeck itself | Out of this repo |
 
-Left out on purpose: screen brightness (the owner's HubDeck build does it through
-`kscreen-doctor`), and calling `org.freedesktop.Notifications.Inhibit` directly.
+Smaller ideas that came up while building 0.5.0, none asked for: a Keep awake choice of "sleep
+only" (the screen may still turn off); a press on the Notification count opening the applet;
+the Clipboard dial on a knob (it draws pictures only, so a knob shows nothing).
+
+Left out on purpose: the keyboard backlight (see above), screen brightness (the owner's HubDeck
+build does it through `kscreen-doctor`), and calling `org.freedesktop.Notifications.Inhibit` directly.
 
 ## When the owner tests
 
-The checklist is `docs/TESTING.md`: 29 numbered rows covering every action. The owner reports
+The checklist is `docs/TESTING.md`: 45 numbered rows covering every action (30 to 45 are the
+0.5.0 actions). The owner reports
 row numbers. Keep it in step with every action added or changed.
 
 Expect a list of what failed. The README's check commands map one to one onto the actions, so ask
 for the output of the matching command. Likely first failures: key titles too long, a shortcut
 name missing on the installed Plasma version (the key says "Shortcut missing" and the log names
-it), and the system-bus pieces.
+it), the system-bus pieces, and the three things listed above as not verifiable for 0.5.0
+(the notification `method_return`, polkit prompts, `rfkill`).

@@ -1,4 +1,4 @@
-// Drawing the round dial screen (240 x 240) for the Desktop dial. Pure functions: data in, an SVG
+// Drawing the round dial screen (240 x 240) for the Desktop dial and the Clipboard dial. Pure functions: data in, an SVG
 // data URI out.
 
 "use strict";
@@ -53,6 +53,48 @@ function desktops(names, at) {
   return svg(segments(names.length, at) + text(84, 15, MUTED, "DESKTOP", 600) + text(C + px * 0.36, px, FG, name, 600) + text(172, 22, MUTED, `${at + 1} / ${names.length}`));
 }
 
+/** Breaks a text into at most `lines` lines of at most `width` characters; the last is cut. */
+function wrap(s, width, lines) {
+  const words = String(s).replace(/\s+/g, " ").trim().split(" ");
+  const out = [];
+  let line = "";
+  while (words.length && out.length < lines) {
+    const word = words[0];
+    if (!line && word.length > width) {
+      // a word longer than a line (a link, a path) is broken where the line ends
+      out.push(word.slice(0, width));
+      words[0] = word.slice(width);
+    } else if ((line + " " + word).trim().length <= width) {
+      line = (line + " " + word).trim();
+      words.shift();
+    } else {
+      out.push(line);
+      line = "";
+    }
+  }
+  if (line && out.length < lines) out.push(line);
+  else if (line || words.length) out[out.length - 1] = cut(out[out.length - 1] + "…", width);
+  return out;
+}
+
+/** An arc round the edge showing how far `at` is through `count`, for more than a ring can hold. */
+function progress(count, at, r = 106, width = 9) {
+  const to = Math.min(0.999, (at + 1) / count);
+  return `<circle cx="${C}" cy="${C}" r="${r}" fill="none" stroke="${TRACK}" stroke-width="${width}"/><path d="M ${point(r, 0)} A ${r} ${r} 0 ${to > 0.5 ? 1 : 0} 1 ${point(r, to)}" fill="none" stroke="${ACCENT}" stroke-width="${width}" stroke-linecap="round"/>`;
+}
+
+/** One entry of the clipboard's history: its text on up to three lines, and its place. */
+function clipboard(entry, at, count) {
+  const lines = wrap(entry, 15, 3);
+  const top = 126 - (lines.length - 1) * 13;
+  return svg(
+    (count <= 24 ? segments(count, at) : progress(count, at)) +
+      text(66, 15, MUTED, at === 0 ? "CLIPBOARD" : "HISTORY", 600) +
+      lines.map((l, i) => text(top + i * 26, 22, FG, l, 600)).join("") +
+      text(190, 18, MUTED, `${at + 1} / ${count}`),
+  );
+}
+
 /** A short message, on up to two lines. */
 function notice(s) {
   const words = String(s).split(" ");
@@ -62,4 +104,4 @@ function notice(s) {
   return svg(second ? text(112, 22, FG, first, 600) + text(142, 22, FG, second, 600) : text(128, 22, FG, first, 600));
 }
 
-module.exports = { desktops, notice };
+module.exports = { desktops, clipboard, notice };

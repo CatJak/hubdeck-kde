@@ -1,7 +1,7 @@
 // End-to-end test: the plugin against a fake HubDeck (a WebSocket server) and a fake Plasma
 // (test/mock-plasma.py) on a private session bus. Run with `npm test`.
 
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -16,7 +16,7 @@ const systemctl = () => { try { return readFileSync(systemctlLog, "utf8").trim()
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- the fake Plasma ----
-const mock = spawn("python3", ["-I", join(here, "mock-plasma.py")], { stdio: ["pipe", "pipe", "inherit"] });
+const mock = spawn("python3", ["-I", join(here, "mock-plasma.py")], { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, FAKE_SYSTEMCTL_LOG: systemctlLog } });
 let mockOut = "";
 mock.stdout.on("data", (d) => (mockOut += d));
 async function until(check, what, ms = 4000) {
@@ -104,6 +104,17 @@ const keys = {
   "keys.29": ["session", { do: "sleep" }],
   "keys.30": ["session", { do: "shutdown" }],
   "keys.31": ["session", { do: "all" }],
+  "keys.32": ["window", { do: "walk" }],
+  "keys.33": ["window", { do: "invert" }],
+  "h3/dial": ["clipdial", {}],
+  "keys.34": ["keepawake", {}],
+  "keys.35": ["battery", {}],
+  "keys.36": ["battery", { low: 50 }],
+  "keys.37": ["wifi", {}],
+  "keys.38": ["bluetooth", {}],
+  "keys.39": ["screenoff", {}],
+  "keys.41": ["display", {}],
+  "keys.42": ["notifications", {}],
 };
 const toHubDeck = (m) => socket.send(JSON.stringify(m));
 for (const [context, [action, settings]] of Object.entries(keys)) toHubDeck({ event: "willAppear", action, context, settings });
@@ -114,6 +125,11 @@ const shows = (context, what, ...words) =>
   until(() => words.every((w) => images[context]?.includes(w)), () => `${context} to show ${words.join(", ")} (${what}); it shows ${JSON.stringify((images[context] ?? "").match(/>[^<]+</g)?.map((s) => s.slice(1, -1)))}`);
 const state = (context, want, what) => until(() => states[context] === want, `${context} to be ${want ? "on" : "off"} (${what})`);
 const called = (text) => until(() => mockOut.split("\n").includes(`CALL ${text}`), `Plasma to get "${text}"`);
+/** Sends a notification as a program would; gives its number. */
+const notify = (replaces = 0) =>
+  JSON.parse(execFileSync("busctl", ["--user", "--json=short", "call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify", "susssasa{sv}i", "test", String(replaces), "", "Hello", "", "0", "0", "5000"], { encoding: "utf8" })).data[0];
+/** Is the plugin's keep-awake helper running? */
+const awake = () => { try { execFileSync("pgrep", ["-f", `tail --pid=${plugin.pid} `]); return true; } catch { return false; } };
 const calls = (text) => mockOut.split("\n").filter((l) => l === `CALL ${text}`).length;
 
 let passed = 0;
@@ -468,6 +484,161 @@ try {
     press("keys.29");
     await until(() => systemctl().includes("suspend"), "the sleep");
     await title("keys.29", null, "after");
+  });
+
+  // ---- more window shortcuts ----
+  await step("windows: the newer choices run KWin's shortcuts, and a missing one says so", async () => {
+    press("keys.32");
+    await called("invoke kwin Walk Through Windows");
+    press("keys.33");
+    await title("keys.33", "Shortcut\nmissing", "no Invert effect here");
+    assert.equal(calls("invoke kwin Invert"), 0);
+  });
+
+  // ---- the Clipboard dial ----
+  await step("clipboard dial: shows the newest entry, with no label over it", async () => {
+    await shows("h3/dial", "start", ">CLIPBOARD<", ">-- Best regards<", ">1 / 5<"); // what the Clipboard key copied above
+    assert.equal(titles["h3/dial"], "");
+  });
+  await step("clipboard dial: turning goes through the history and stops at the ends", async () => {
+    turn("h3/dial", 1);
+    await shows("h3/dial", "one on", ">HISTORY<", ">newest text<", ">2 / 5<");
+    turn("h3/dial", 1);
+    await shows("h3/dial", "a long link, broken over lines", ">https://example<", ">3 / 5<");
+    turn("h3/dial", 9);
+    await shows("h3/dial", "to the oldest", ">oldest<", ">5 / 5<");
+    turn("h3/dial", -9);
+    await shows("h3/dial", "back to the newest", ">-- Best regards<", ">1 / 5<");
+  });
+  await step("clipboard dial: a press makes the entry shown the current clipboard", async () => {
+    turn("h3/dial", 4);
+    await shows("h3/dial", "the oldest", ">oldest<");
+    press("h3/dial");
+    await called("copy oldest");
+    await shows("h3/dial", "said so", ">Copied<");
+    await shows("h3/dial", "it is the newest now", ">CLIPBOARD<", ">oldest<", ">1 / 5<");
+  });
+  await step("clipboard dial: a picture in the history isn't copied as words", async () => {
+    turn("h3/dial", 4);
+    await shows("h3/dial", "the picture", ">▨ 640x480<");
+    const before = mockOut.split("CALL copy").length;
+    press("h3/dial");
+    await shows("h3/dial", "said so", ">Not a text<");
+    assert.equal(mockOut.split("CALL copy").length, before);
+  });
+  await step("clipboard dial: something copied elsewhere shows at once", async () => {
+    await plasma("copy fresh from elsewhere");
+    await shows("h3/dial", "copied elsewhere", ">CLIPBOARD<", ">fresh from<", ">1 / 6<");
+  });
+
+  // ---- keep awake ----
+  await step("keep awake: a press holds a block on idle and sleep, another lets go", async () => {
+    await title("keys.34", "Keep awake\noff", "start");
+    press("keys.34");
+    await title("keys.34", "Keep awake\non", "pressed");
+    await state("keys.34", true, "on");
+    await until(() => systemctl().some((l) => l.startsWith("systemd-inhibit --what=idle:sleep --who=HubDeck ") && l.includes("--mode=block tail --pid=")), "systemd-inhibit");
+    await until(awake, "the helper to run");
+    press("keys.34");
+    await title("keys.34", "Keep awake\noff", "pressed again");
+    await until(() => !awake(), "the helper to stop");
+  });
+  await step("keep awake: a block that is refused says so and the key stays off", async () => {
+    writeFileSync(`${systemctlLog}.noinhibit`, "");
+    press("keys.34");
+    await title("keys.34", "Didn't\nwork", "refused");
+    await title("keys.34", "Keep awake\noff", "after the notice");
+    rmSync(`${systemctlLog}.noinhibit`);
+  });
+
+  // ---- battery ----
+  await step("battery: shows the charge and what it is doing; on while low", async () => {
+    await title("keys.35", "87%\non battery", "start");
+    assert.equal(states["keys.35"], false);
+    await plasma("battery 18 2 1");
+    await title("keys.35", "18%\non battery", "drained");
+    await state("keys.35", true, "low");
+    await plasma("battery 45 1 1");
+    await title("keys.35", "45%\ncharging", "plugged in");
+    await state("keys.35", false, "charging");
+    await state("keys.36", false, "charging, though under its own limit");
+    await plasma("battery 45 2 1");
+    await state("keys.36", true, "its own limit of 50");
+    await plasma("battery 0 0 0");
+    await title("keys.35", "No\nbattery", "a desktop PC");
+  });
+
+  // ---- Wi-Fi and Bluetooth ----
+  await step("wifi: shows the switch, a press flips it, a change made elsewhere shows", async () => {
+    await title("keys.37", "Wi-Fi\non", "start");
+    await state("keys.37", true, "on");
+    press("keys.37");
+    await called("wifi 0");
+    await title("keys.37", "Wi-Fi\noff", "pressed");
+    await plasma("wifi 1");
+    await title("keys.37", "Wi-Fi\non", "turned on in the tray");
+  });
+  await step("wifi: with the hardware switch off a press changes nothing", async () => {
+    await plasma("wifihw 0");
+    await title("keys.37", "Wi-Fi\nswitched off", "hardware switch");
+    const before = calls("wifi 0") + calls("wifi 1");
+    press("keys.37");
+    await title("keys.37", "Wi-Fi is off\nby its switch", "pressed");
+    assert.equal(calls("wifi 0") + calls("wifi 1"), before);
+    await plasma("wifihw 1");
+  });
+  await step("bluetooth: shows the adapter, a press turns it off and on", async () => {
+    await title("keys.38", "Bluetooth\non", "start");
+    press("keys.38");
+    await called("bt 0");
+    await title("keys.38", "Bluetooth\noff", "pressed");
+    press("keys.38");
+    await title("keys.38", "Bluetooth\non", "pressed again");
+    assert.ok(!systemctl().some((l) => l.startsWith("rfkill")), "no rfkill needed");
+  });
+  await step("bluetooth: turned off by Plasma's switch (blocked), a press unblocks it first", async () => {
+    await plasma("btblock");
+    await title("keys.38", "Bluetooth\noff", "turned off in the tray");
+    press("keys.38");
+    await until(() => systemctl().includes("rfkill unblock bluetooth"), "the unblock");
+    await title("keys.38", "Bluetooth\non", "on again");
+  });
+
+  // ---- screen off, display switch ----
+  await step("screen off and display switch: a press asks PowerDevil and KScreen", async () => {
+    press("keys.39");
+    await called("invoke org_kde_powerdevil Turn Off Screen");
+    press("keys.41");
+    await called("showActionSelector");
+  });
+  // ---- notification count ----
+  await step("notifications: counts what comes in; one that replaces another isn't counted twice", async () => {
+    await title("keys.42", "Notifications\n0", "start");
+    const first = notify();
+    await title("keys.42", "Notifications\n1", "one came in");
+    await state("keys.42", true, "some waiting");
+    notify();
+    await title("keys.42", "Notifications\n2", "another");
+    notify(first);
+    await sleep(300);
+    assert.equal(titles["keys.42"], "Notifications\n2", "an update of the first");
+  });
+  await step("notifications: a dismissed one leaves the count, one that timed out stays", async () => {
+    await plasma("closenote 1 1");
+    await sleep(300);
+    assert.equal(titles["keys.42"], "Notifications\n2", "timed out: still in the history");
+    await plasma("closenote 2 2");
+    await title("keys.42", "Notifications\n1", "dismissed");
+    await plasma("closenote 1 3");
+    await title("keys.42", "Notifications\n0", "taken back by its program");
+    await state("keys.42", false, "none waiting");
+  });
+  await step("notifications: a press starts the count again", async () => {
+    notify();
+    notify();
+    await title("keys.42", "Notifications\n2", "two more");
+    press("keys.42");
+    await title("keys.42", "Notifications\n0", "pressed");
   });
 
   // ---- KWin coming and going ----

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stand-in for rfkill in the tests: records the command; "unblock bluetooth" lifts the fake
+# Plasma's block on its Bluetooth adapter.
+echo "rfkill $*" >> "${FAKE_SYSTEMCTL_LOG:?}"
+[ "$*" = "unblock bluetooth" ] && rm -f "$FAKE_SYSTEMCTL_LOG.btblocked"
+exit 0

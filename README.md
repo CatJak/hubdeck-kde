@@ -10,12 +10,20 @@ A [HubDeck](https://github.com/Przemotar/hubdeck) plugin that puts KDE Plasma 6 
 | **Do Not Disturb** | Shows whether Do Not Disturb is on, and is on with it. Press to turn it on until you turn it off, or off. |
 | **Power profile** | Shows the profile: Power Saver, Balanced or Performance. Press for the next one, or for one you choose; such a key is on while that profile is active. On a knob or the dial, turning goes through them. |
 | **Desktop dial** | For the dial: draws its round screen with the desktop's name and a ring with one segment per desktop. Turn to go through the desktops; press for the Overview, the grid of desktops, the bare desktop, or the next desktop. |
-| **Windows** | Press for one of KWin's window actions on the window in front (close, maximize, minimize, full screen, keep above, on all desktops, tile to a side, centre, move to the next screen or desktop) or a view (Overview, the grid, all windows, the bare desktop). |
+| **Windows** | Press for one of KWin's window actions on the window in front (close, maximize, minimize, full screen, keep above, on all desktops, tile to a side, centre, move to the next or previous screen or desktop, kill, invert its colours), for moving the focus (the window to the left, right, above or below, the next window as Alt+Tab, the next screen), for inverting the screen's colours, or for a view (Overview, the grid, all windows, the bare desktop). |
 | **Screenshot** | Press for a Spectacle screenshot (a region, everything, the current screen, the window in front or under the pointer) or a recording (a region, the screen, a window), or just to open Spectacle. |
 | **Activities** | Shows the current activity and its place, like `1/3`, in the order Plasma's activity switcher shows them. Press for the next one or one you name; turn to go through them. |
 | **Keyboard layout** | Shows the layout, like `US`. Press for the next layout, or one you choose by code (`de`), name or number; turn to go through them. |
 | **KRunner** | Press to open KRunner, empty or with a search already typed. |
 | **Clipboard** | Press to show Plasma's clipboard history, to clear it, or to copy a text you set (a signature, an address). |
+| **Clipboard dial** | For the dial: draws one entry of the clipboard's history on its round screen. Turn to go through the history, the newest first; press to make the entry shown the current clipboard. |
+| **Keep awake** | Press to stop the PC from sleeping and the screen from turning off or locking by itself; press again to allow it. The key is on while it holds. |
+| **Battery** | Shows the charge and what the battery is doing, like `87%` and `on battery`. The key is on while the charge is at or below a limit you set (20%) and not charging. |
+| **Wi-Fi** | Shows whether Wi-Fi is on, and is on with it. Press to turn it off or on. |
+| **Bluetooth** | Shows whether Bluetooth is on, and is on with it. Press to turn it off or on. |
+| **Screen off** | Press to turn the screens off until you move the mouse or press a key. |
+| **Display switch** | Press to open Plasma's screen chooser, as Meta+P does. |
+| **Notification count** | Counts the notifications that came in and weren't dismissed, and is on while there are any. Press to start the count again. |
 | **Lock, sleep, leave** | Press to lock the screen, to sleep (two presses), or to open Plasma's own log out, restart or shut down prompt, which still asks before doing it. |
 | **Restart Plasma shell** | Restarts the panels, the desktop and notifications when they misbehave; windows and programs stay open. Press once to arm it ("Press again to restart"), again within 3 seconds to restart. |
 
@@ -64,6 +72,21 @@ shows "Unknown shortcut" on the key; a component that doesn't exist shows "Unkno
 - **Windows and Screenshot** run fixed shortcut names, checked first: if this Plasma doesn't have
   one (Spectacle isn't installed, a name changed), the key shows "Shortcut missing" and HubDeck's
   log names it. **Plasma shortcut** can then run it under its real name.
+- **The Clipboard dial shows text.** A picture in the history is listed by its size (`▨ 640x480`)
+  and a press on it says "Not a text". A press copies the entry as plain text.
+- **Keep awake ends with HubDeck.** The block on sleep and idle is held by a `systemd-inhibit`
+  the plugin keeps running; it goes when you press again, when HubDeck quits, and if the plugin
+  dies. Plasma's battery applet lists it as "HubDeck". It doesn't stop you from sleeping the PC
+  by hand or by closing a laptop's lid.
+- **Bluetooth and Plasma's own switch.** Plasma's switch also blocks the radio (rfkill) when it
+  turns Bluetooth off. The key then runs `rfkill unblock bluetooth` before powering the adapter.
+  The key itself only powers the adapter off and on.
+- **The notification count is the plugin's own.** Plasma has no call that lists notifications,
+  so the plugin counts what it sees on the bus from when it starts: it begins at 0 after
+  HubDeck or the Plasma shell restarts, and may differ from the bell's number. A notification
+  whose pop-up only timed out still counts (it is in Plasma's history); one you dismiss, or that
+  its program takes back, doesn't.
+- **Screen off may also lock**, if "lock after the screen turns off" is set in System Settings.
 - **Typed, not picked.** HubDeck's settings are fixed when the plugin loads, so the shortcut name
   and the desktop are text you type, not lists.
 
@@ -72,8 +95,12 @@ shows "Unknown shortcut" on the key; a component that doesn't exist shows "Unkno
 - KDE Plasma 6 (the plugin uses KWin's and Plasma 6's D-Bus interfaces). X11 or Wayland.
 - Node 22 or later (`sudo dnf install nodejs` on Fedora).
 - `busctl`, `systemctl` and `loginctl`, part of systemd, which Fedora and most distributions already have.
-- For **Power profile**: tuned-ppd (Fedora's default) or power-profiles-daemon, and `gdbus`, part
-  of GLib (Fedora has it), to see changes made elsewhere at once.
+- For **Power profile**: tuned-ppd (Fedora's default) or power-profiles-daemon.
+- For **Power profile**, **Battery**, **Wi-Fi** and **Bluetooth**: `gdbus`, part of GLib (Fedora
+  has it), to see changes made elsewhere at once.
+- For **Keep awake**: `systemd-inhibit` (part of systemd) and `tail` (coreutils).
+- For **Battery**: UPower. For **Wi-Fi**: NetworkManager. For **Bluetooth**: BlueZ, and `rfkill`
+  (util-linux) to turn it back on after Plasma's own switch turned it off.
 
 ## Install
 
@@ -90,7 +117,7 @@ The actions then appear under "What should it do?", in a group called **KDE Plas
 ## Not yet run on Plasma
 
 Every interface the plugin uses was read in KDE's and tuned's source (kwin, kglobalacceld,
-plasma-workspace, spectacle, kactivitymanagerd; December 2026). All of it was tested against a fake Plasma (see [Tests](#tests)), not on a real desktop. These commands
+plasma-workspace, spectacle, kactivitymanagerd, powerdevil, kscreen, bluedevil, bluez-qt, networkmanager-qt; December 2026). All of it was tested against a fake Plasma (see [Tests](#tests)), not on a real desktop. These commands
 check each thing the plugin relies on, on your PC. If one answers differently from what is written
 here, that is a bug to report.
 
@@ -248,6 +275,115 @@ loginctl lock-session
 busctl --user call org.kde.LogoutPrompt /LogoutPrompt org.kde.LogoutPrompt promptShutDown
 ```
 
+**Clipboard dial.** The first lists the history, the newest first (a picture shows as `▨` and its
+size); the second prints entry 1, the one before the newest. Then leave the third running and copy
+something: it should print `clipboardHistoryUpdated`.
+
+```bash
+busctl --user --json=pretty call org.kde.klipper /klipper org.kde.klipper.klipper getClipboardHistoryMenu
+```
+
+```bash
+busctl --user call org.kde.klipper /klipper org.kde.klipper.klipper getClipboardHistoryItem i 1
+```
+
+```bash
+busctl --user monitor --match="type='signal',path='/klipper',interface='org.kde.klipper.klipper'"
+```
+
+**Keep awake.** Leave the first running: it is what the key starts. In a second terminal the
+next command should list a line with `HubDeck` and `idle:sleep`, and Plasma's battery applet
+should say that HubDeck is blocking sleep and screen locking. Ctrl+C in the first ends it, and
+the line should be gone.
+
+```bash
+systemd-inhibit --what=idle:sleep --who=HubDeck --why="Keep awake key" --mode=block tail --pid=$$ -f /dev/null
+```
+
+```bash
+systemd-inhibit --list
+```
+
+**Battery.** Should print `IsPresent`, `Percentage` and `State` (1 charging, 2 discharging,
+4 full). On a PC without a battery `IsPresent` is false and the key says "No battery". Then
+leave the second running and plug or unplug the charger: it should print a line.
+
+```bash
+busctl --system --json=short get-property org.freedesktop.UPower /org/freedesktop/UPower/devices/DisplayDevice org.freedesktop.UPower.Device IsPresent Percentage State
+```
+
+```bash
+gdbus monitor --system --dest org.freedesktop.UPower --object-path /org/freedesktop/UPower/devices/DisplayDevice
+```
+
+**Wi-Fi.** The first prints the switch and the hardware switch. The second turns Wi-Fi off (it
+is the property Plasma's own switch writes) and should ask for no password; the third turns it
+back on.
+
+```bash
+busctl --system --json=short get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled WirelessHardwareEnabled
+```
+
+```bash
+busctl --system set-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled b false
+```
+
+```bash
+busctl --system set-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled b true
+```
+
+**Bluetooth.** The first should show an object with `org.bluez.Adapter1` in it, usually
+`/org/bluez/hci0`, with `Powered`. The second turns that adapter off and the third on again
+(use the path the first showed). If the third fails after Bluetooth was turned off with
+Plasma's switch, run the fourth and then the third again: that is what the key does.
+
+```bash
+busctl --system --json=pretty call org.bluez / org.freedesktop.DBus.ObjectManager GetManagedObjects
+```
+
+```bash
+busctl --system set-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered b false
+```
+
+```bash
+busctl --system set-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered b true
+```
+
+```bash
+rfkill unblock bluetooth
+```
+
+**Screen off.** The first should list `Turn Off Screen`; the second turns the screens off (move
+the mouse to get them back):
+
+```bash
+busctl --user --json=pretty call org.kde.kglobalaccel /component/org_kde_powerdevil org.kde.kglobalaccel.Component shortcutNames
+```
+
+```bash
+busctl --user call org.kde.kglobalaccel /component/org_kde_powerdevil org.kde.kglobalaccel.Component invokeShortcut s "Turn Off Screen"
+```
+
+**Display switch.** Should show the chooser Meta+P shows (Escape closes it):
+
+```bash
+busctl --user call org.kde.kscreen.osdService /org/kde/kscreen/osdService org.kde.kscreen.osdService showActionSelector
+```
+
+**Notification count.** Leave the first running and send a notification with the second. The
+first should print three things: a `method_call` with member `Notify`, a `method_return` whose
+payload is the notification's number, and, once you dismiss the pop-up, a `NotificationClosed`
+signal with that number and reason 2 (1 if it timed out). If the `method_return` is missing, the
+count still goes up but only a press brings it down.
+
+```bash
+busctl --user --json=short monitor --match="type='method_call',path='/org/freedesktop/Notifications',member='Notify'" --match="type='method_return',sender='org.freedesktop.Notifications'" --match="type='signal',path='/org/freedesktop/Notifications',member='NotificationClosed'"
+```
+
+```bash
+notify-send "HubDeck test" "Dismiss me"
+```
+
 **Live updates.** Leave this running, then switch desktop, suspend Night Light and toggle Do Not
 Disturb with the mouse. Each should print a line (`currentChanged`, or `PropertiesChanged` with
 `inhibited` or `Inhibited` in it). Ctrl+C stops it.
@@ -264,9 +400,9 @@ in lines starting with `kde:`.
 
 `plugin.js` talks to KWin, kglobalacceld (the shortcut service, which KWin loads), Plasma's
 notification server and the other services named above over the D-Bus session bus with `busctl`, and listens for their signals with
-one long-running `busctl monitor`. The power profile is on the system bus, where only root may
-run `busctl monitor`, so its changes are watched with `gdbus monitor`, started when a Power
-profile control is first used. `dial.js` draws the dial's screen as SVG. HubDeck starts it and talks to it over a local WebSocket; see
+one long-running `busctl monitor`. The power profile, the battery, Wi-Fi and Bluetooth are on the
+system bus, where only root may run `busctl monitor`, so their changes are watched with
+`gdbus monitor`, one for each, started when a control of that kind is first used. `dial.js` draws the dial's screen as SVG. HubDeck starts it and talks to it over a local WebSocket; see
 HubDeck's `docs/PLUGINS.md`. No packages are needed to run it.
 
 Do Not Disturb goes through the shortcut and not through the notification server's `Inhibit` call,
@@ -277,7 +413,7 @@ call would switch it straight back off.
 
 The tests run the plugin against a fake HubDeck and a fake Plasma (`test/mock-plasma.py`) on a
 private session bus, so they need no Plasma and touch nothing on your desktop. `test/bin` holds
-stand-ins that send the plugin's system-bus calls to that private bus and record `systemctl`. They need
+stand-ins that send the plugin's system-bus calls to that private bus and record `systemctl`, `loginctl`, `rfkill` and `systemd-inhibit`. They need
 `dbus-run-session`, Python 3 and `dbus-next`:
 
 ```bash

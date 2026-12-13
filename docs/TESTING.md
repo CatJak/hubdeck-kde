@@ -1,6 +1,6 @@
 # Testing on the PC
 
-For version 0.4.1. Nothing here has run on real Plasma yet. Work down the list; for anything that
+For version 0.5.0. Nothing here has run on real Plasma yet. Work down the list; for anything that
 fails, note the action, what the key showed, and the output of its "if it fails" command. That is
 all the next session needs.
 
@@ -13,8 +13,8 @@ git clone https://github.com/CatJak/hubdeck-kde ~/.local/share/dev.hubdeck.app/p
 Already cloned: `git pull` in that folder. Then quit HubDeck completely and start it again.
 
 1. `node --version` prints 22 or higher.
-2. HubDeck's Plugins page lists **KDE Plasma** 0.4.1, and "What should it do?" has a
-   **KDE Plasma** group with 14 actions. If not: the manifest didn't load; send HubDeck's log.
+2. HubDeck's Plugins page lists **KDE Plasma** 0.5.0, and "What should it do?" has a
+   **KDE Plasma** group with 22 actions. If not: the manifest didn't load; send HubDeck's log.
 3. Plugin problems are lines starting `kde:` in HubDeck's log. Send any you see.
 
 ## The actions
@@ -52,11 +52,38 @@ B="busctl --user --json=short"; K="org.kde.kglobalaccel"; C="org.kde.kglobalacce
 | 23 | Lock, sleep, leave: shut down prompt; all options | Press each, cancel | Plasma's prompt appears | `busctl --user call org.kde.LogoutPrompt /LogoutPrompt org.kde.LogoutPrompt promptShutDown` |
 | 24 | Lock, sleep, leave: sleep | Press once; then twice | "Press again to sleep"; two presses sleep | |
 
+## New in 0.5.0
+
+Rows 1 to 29 keep their numbers. `S="busctl --system --json=short"` for these:
+
+```bash
+S="busctl --system --json=short"
+```
+
+| # | Action, settings | Do | Expect | If it fails, run |
+|---|---|---|---|---|
+| 30 | Windows: Switch to the window on the left / right, Next window (as Alt+Tab), Kill a window, Move to the previous screen, Switch to the next screen | Press each with two windows side by side | Focus moves; "Next window" goes one window on with no switcher shown; Kill turns the pointer into a skull (Escape cancels) | `$B call $K /component/kwin $C shortcutNames` |
+| 31 | Windows: Invert the screen's colours, Invert the window's colours | Press each twice | Inverts and back. "Shortcut missing" means the Invert effect is off in System Settings, Desktop Effects | same as 30; look for `Invert`, `InvertWindow` |
+| 32 | Clipboard dial, on the dial | Copy three texts, one long; look; turn; turn past both ends | Newest text under `CLIPBOARD`, `1 / n`, ring; older ones under `HISTORY`; stops at the ends; long text on three lines inside the circle | `$B call org.kde.klipper /klipper org.kde.klipper.klipper getClipboardHistoryMenu`, and a photo of the dial |
+| 33 | Clipboard dial | Turn to an older entry, press, paste somewhere | "Copied"; it pastes; the dial is back on `1 / n` showing it | `busctl --user call org.kde.klipper /klipper org.kde.klipper.klipper getClipboardHistoryItem i 1` |
+| 34 | Clipboard dial | Copy something with the mouse; copy a picture and press on it | The dial follows at once; the picture shows as `▨` and its size, a press says "Not a text" | `busctl --user monitor --match="type='signal',path='/klipper'"` while copying |
+| 35 | Keep awake | Press; open the battery applet; press again | `Keep awake / on`, key on; the applet names HubDeck as blocking sleep and screen locking; off again and the applet's line is gone | `systemd-inhibit --list` while the key is on |
+| 36 | Keep awake | Turn it on, set the screen to turn off after 1 minute, wait 2 | The screen stays on. Then quit HubDeck: `systemd-inhibit --list` no longer lists HubDeck | `pgrep -af "tail --pid"` |
+| 37 | Battery | Look; on a laptop unplug and plug the charger | `87% / on battery` or `charging` or `full`, changing within a second; a desktop PC says `No battery` | `$S get-property org.freedesktop.UPower /org/freedesktop/UPower/devices/DisplayDevice org.freedesktop.UPower.Device IsPresent Percentage State` |
+| 38 | Battery, "Low at" above the current charge | Look while on battery | The key shows its "on" look | |
+| 39 | Wi-Fi | Look; press twice; switch it in the network applet | `Wi-Fi / on`, off, on; no password prompt; follows the applet within a second | `$S get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled WirelessHardwareEnabled` |
+| 40 | Bluetooth | Look; press twice | `Bluetooth / on`, off, on; no password prompt; Plasma's applet follows | `$S call org.bluez / org.freedesktop.DBus.ObjectManager GetManagedObjects` |
+| 41 | Bluetooth | Turn it off with **Plasma's** switch; press the key | Key shows off, then turns it back on (through `rfkill unblock bluetooth`) | `rfkill list bluetooth` before and after the press |
+| 42 | Screen off | Press; move the mouse | Screens go dark and come back (and lock, if that is set in System Settings) | `$B call $K /component/org_kde_powerdevil $C shortcutNames` |
+| 43 | Display switch | Press | The Meta+P chooser appears; Escape closes it | `busctl --user call org.kde.kscreen.osdService /org/kde/kscreen/osdService org.kde.kscreen.osdService showActionSelector` |
+| 44 | Notification count | Run `notify-send test one` twice; dismiss one pop-up; let the other time out; press | `Notifications / 0`, then 1, 2; dismissing gives 1; the timed-out one stays counted; a press gives 0 | The monitor command under "Notification count" in the README, while sending one |
+| 45 | Notification count | With a count above 0, restart the shell (13) | Back to 0 | |
+
 ## Across everything
 
 | # | Do | Expect |
 |---|---|---|
-| 25 | Read every key's text | Both lines fit. Note any that are cut: `Do Not Disturb`, `Night Light / off in Settings`, `Power profiles / unavailable` are the long ones |
+| 25 | Read every key's text | Both lines fit. Note any that are cut: `Do Not Disturb`, `Night Light / off in Settings`, `Power profiles / unavailable`, `Bluetooth / unavailable`, `Wi-Fi is off / by its switch`, `systemd-inhibit / missing` are the long ones |
 | 26 | Restart the shell (13) and watch keys 8, 10, 16 | Do Not Disturb says "Notifications not running" briefly, then recovers by itself |
 | 27 | Change a key's settings in HubDeck | The key updates without a restart |
 | 28 | Switch HubDeck profile or page and back | Keys show the right state again at once |

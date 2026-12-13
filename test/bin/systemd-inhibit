@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stand-in for systemd-inhibit in the tests: records its options, then runs the command it was
+# given, as the real one does. With the file $FAKE_SYSTEMCTL_LOG.noinhibit it fails instead.
+echo "systemd-inhibit $*" >> "${FAKE_SYSTEMCTL_LOG:?}"
+if [ -e "$FAKE_SYSTEMCTL_LOG.noinhibit" ]; then
+  echo "Failed to inhibit: Access denied" >&2
+  exit 1
+fi
+while [ "${1#--}" != "$1" ]; do shift; done
+exec "$@"

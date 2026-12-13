@@ -11,10 +11,15 @@ On the bus it is started on (a private one, from dbus-run-session) it serves:
   org.kde.keyboard                /Layouts
   org.kde.ActivityManager         /ActivityManager/Activities
   org.kde.krunner /App, org.kde.klipper /klipper, org.kde.LogoutPrompt /LogoutPrompt
+  /component/org_kde_powerdevil   PowerDevil's shortcuts
+  org.kde.kscreen.osdService      /org/kde/kscreen/osdService
+  org.freedesktop.UPower, org.freedesktop.NetworkManager, org.bluez   (system bus on a real PC)
 
 Like the real ones: invokeShortcut does nothing and returns no error for an unknown name;
 "Toggle Night Color" suspends or resumes Night Light and does nothing while it is disabled;
-"toggle do not disturb" flips Inhibited; setting `current` to an unknown desktop id is ignored.
+"toggle do not disturb" flips Inhibited; setting `current` to an unknown desktop id is ignored;
+setClipboardContents ignores an empty text; a Bluetooth adapter can't be powered while the radio
+is blocked (the file $FAKE_SYSTEMCTL_LOG.btblocked exists; test/bin/rfkill removes it).
 
 Commands on stdin:
   current <position>           switch desktop, as if from the pager (1 = the first)
@@ -26,13 +31,19 @@ Commands on stdin:
   layout <index>               the keyboard layout changed elsewhere (0 = the first)
   activity <id>                the activity changed elsewhere
   kwin <0|1>                   KWin quits / starts (takes the shortcuts and Night Light with it)
+  copy <text>                  something was copied elsewhere
+  battery <percent> <state> <present 0|1>
+  wifi <0|1>                   wifihw <0|1> (the hardware switch)
+  bt <0|1>                     Bluetooth powered elsewhere; btblock: Plasma's switch turned it off
+  closenote <id> <reason>      a notification closed (1 timed out, 2 dismissed, 3 taken back)
 Logs what the plugin does as "CALL <what> <args>" on stdout.
 Needs: pip install dbus-next
 """
 import asyncio
+import os
 import sys
 
-from dbus_next import Variant
+from dbus_next import DBusError, Variant
 from dbus_next.aio import MessageBus
 from dbus_next.service import ServiceInterface, dbus_property, method, signal, PropertyAccess
 
@@ -53,7 +64,15 @@ state = {
     "layout": 0,
     "activities": [["a-work", "Work"], ["a-home", "Home"], ["a-games", "Games"]],
     "activity": "a-home",
+    "clips": ["newest text", "https://example.org/a/long/link", "▨ 640x480", "oldest"],
+    "battery": {"percent": 87.4, "state": 2, "present": True},
+    "wifi": True,
+    "wifihw": True,
+    "bt": True,
+    "note": 0,
 }
+BT_BLOCKED = os.environ.get("FAKE_SYSTEMCTL_LOG", "/nonexistent") + ".btblocked"
+
 ifaces = {}
 
 
@@ -163,6 +182,21 @@ class NotificationServer(ServiceInterface):
     def Inhibited(self) -> "b":
         return state["dnd"]
 
+    @method()
+    def Notify(self, app: "s", replaces: "u", icon: "s", summary: "s", body: "s", actions: "as", hints: "a{sv}", timeout: "i") -> "u":
+        if replaces:
+            return replaces
+        state["note"] += 1
+        return state["note"]
+
+    @method()
+    def CloseNotification(self, id: "u"):
+        self.NotificationClosed(id, 3)
+
+    @signal()
+    def NotificationClosed(self, id, reason) -> "uu":
+        return [id, reason]
+
 
 class PowerProfiles(ServiceInterface):
     def __init__(self):
@@ -256,6 +290,24 @@ class Klipper(ServiceInterface):
     @method()
     def setClipboardContents(self, s: "s"):
         log("copy", s)
+        if s:
+            self.copied(s)
+
+    def copied(self, s):
+        state["clips"] = [s] + [c for c in state["clips"] if c != s]
+        self.clipboardHistoryUpdated()
+
+    @method()
+    def getClipboardHistoryMenu(self) -> "as":
+        return state["clips"]
+
+    @method()
+    def getClipboardHistoryItem(self, i: "i") -> "s":
+        return state["clips"][i] if 0 <= i < len(state["clips"]) else ""
+
+    @signal()
+    def clipboardHistoryUpdated(self):
+        pass
 
     @method()
     def clearClipboardHistory(self):
@@ -283,6 +335,85 @@ class LogoutPrompt(ServiceInterface):
         log("promptAll")
 
 
+class ScreenOsd(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.kde.kscreen.osdService")
+
+    @method()
+    def showActionSelector(self):
+        log("showActionSelector")
+
+
+class Battery(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.freedesktop.UPower.Device")
+
+    @dbus_property(access=PropertyAccess.READ)
+    def IsPresent(self) -> "b":
+        return state["battery"]["present"]
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Percentage(self) -> "d":
+        return state["battery"]["percent"]
+
+    @dbus_property(access=PropertyAccess.READ)
+    def State(self) -> "u":
+        return state["battery"]["state"]
+
+
+class NetworkManager(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.freedesktop.NetworkManager")
+
+    @dbus_property(access=PropertyAccess.READWRITE)
+    def WirelessEnabled(self) -> "b":
+        return state["wifi"]
+
+    @WirelessEnabled.setter
+    def WirelessEnabled(self, value: "b"):
+        log("wifi", int(value))
+        if value != state["wifi"]:
+            state["wifi"] = value
+            self.emit_properties_changed({"WirelessEnabled": value})
+
+    @dbus_property(access=PropertyAccess.READ)
+    def WirelessHardwareEnabled(self) -> "b":
+        return state["wifihw"]
+
+
+class Adapter(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.bluez.Adapter1")
+
+    @dbus_property(access=PropertyAccess.READWRITE)
+    def Powered(self) -> "b":
+        return state["bt"]
+
+    @Powered.setter
+    def Powered(self, value: "b"):
+        log("bt", int(value))
+        if value and os.path.exists(BT_BLOCKED):
+            raise DBusError("org.bluez.Error.Failed", "Failed")
+        if value != state["bt"]:
+            state["bt"] = value
+            self.emit_properties_changed({"Powered": value})
+
+
+class BtDevice(ServiceInterface):
+    """A paired headset: something on org.bluez that is not an adapter."""
+
+    def __init__(self):
+        super().__init__("org.bluez.Device1")
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Powered(self) -> "b":  # not a real property of a device; it must not be taken for an adapter's
+        return True
+
+    @dbus_property(access=PropertyAccess.READ)
+    def RSSI(self) -> "n":
+        return -60
+
+
 async def stdin_lines():
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
@@ -300,7 +431,7 @@ async def main():
     ifaces.update(desktops=Desktops(), night=NightLight(), notes=NotificationServer(), power=PowerProfiles())
     kwin.export("/VirtualDesktopManager", ifaces["desktops"])
     kwin.export("/org/kde/KWin/NightLight", ifaces["night"])
-    kwin.export("/component/kwin", Component("kwin", lambda: ["Toggle Night Color", "Overview", "Grid View", "Window Close", "Window Quick Tile Left", "Expose"]))
+    kwin.export("/component/kwin", Component("kwin", lambda: ["Toggle Night Color", "Overview", "Grid View", "Window Close", "Window Quick Tile Left", "Expose", "Walk Through Windows", "Kill Window", "InvertWindow"]))
     kwin.export("/component/plasmashell", Component("plasmashell", lambda: ["show dashboard"] + (["toggle do not disturb"] if state["applet"] else [])))
     kwin.export("/component/org_kde_klipper", Component("org.kde.klipper", lambda: ["show-on-mouse-pos", "cycleNextAction"]))
     kwin.export("/component/org_kde_spectacle_desktop", Component("org.kde.spectacle.desktop", lambda: ["_launch", "RectangularRegionScreenShot", "FullScreenScreenShot", "OpenWithoutScreenshot"]))
@@ -320,10 +451,24 @@ async def main():
     more.export("/Layouts", ifaces["keyboard"])
     more.export("/ActivityManager/Activities", ifaces["activities"])
     more.export("/App", KRunner())
-    more.export("/klipper", Klipper())
+    ifaces.update(klipper=Klipper())
+    more.export("/klipper", ifaces["klipper"])
+    more.export("/org/kde/kscreen/osdService", ScreenOsd())
     more.export("/LogoutPrompt", LogoutPrompt())
-    for name in ["org.kde.keyboard", "org.kde.ActivityManager", "org.kde.krunner", "org.kde.klipper", "org.kde.LogoutPrompt"]:
+    for name in ["org.kde.keyboard", "org.kde.ActivityManager", "org.kde.krunner", "org.kde.klipper", "org.kde.LogoutPrompt", "org.kde.kscreen.osdService"]:
         await more.request_name(name)
+
+    kwin.export("/component/org_kde_powerdevil", Component("org_kde_powerdevil", lambda: ["Turn Off Screen", "powerProfile"]))
+
+    ifaces.update(battery=Battery(), wifi=NetworkManager(), bt=Adapter())
+    system.export("/org/freedesktop/UPower/devices/DisplayDevice", ifaces["battery"])
+    system.export("/org/freedesktop/NetworkManager", ifaces["wifi"])
+    for name in ["org.freedesktop.UPower", "org.freedesktop.NetworkManager"]:
+        await system.request_name(name)
+    bluez = await MessageBus().connect()
+    bluez.export("/org/bluez/hci0", ifaces["bt"])
+    bluez.export("/org/bluez/hci0/dev_00_11_22_33_44_55", BtDevice())
+    await bluez.request_name("org.bluez")
 
     print("READY", flush=True)
     desktops = ifaces["desktops"]
@@ -367,6 +512,26 @@ async def main():
             case ["activity", id]:
                 state["activity"] = id
                 ifaces["activities"].CurrentActivityChanged(id)
+            case ["copy", *words]:
+                ifaces["klipper"].copied(" ".join(words))
+            case ["battery", percent, st, present]:
+                state["battery"] = {"percent": float(percent), "state": int(st), "present": present == "1"}
+                ifaces["battery"].emit_properties_changed({"Percentage": float(percent), "State": int(st), "IsPresent": present == "1"})
+            case ["wifi", on]:
+                state["wifi"] = on == "1"
+                ifaces["wifi"].emit_properties_changed({"WirelessEnabled": state["wifi"]})
+            case ["wifihw", on]:
+                state["wifihw"] = on == "1"
+                ifaces["wifi"].emit_properties_changed({"WirelessHardwareEnabled": state["wifihw"]})
+            case ["bt", on]:
+                state["bt"] = on == "1"
+                ifaces["bt"].emit_properties_changed({"Powered": state["bt"]})
+            case ["btblock"]:
+                open(BT_BLOCKED, "w").close()
+                state["bt"] = False
+                ifaces["bt"].emit_properties_changed({"Powered": False})
+            case ["closenote", id, reason]:
+                ifaces["notes"].NotificationClosed(int(id), int(reason))
             case ["kwin", "0"]:
                 for name in KWIN_NAMES:
                     await kwin.release_name(name)
