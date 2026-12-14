@@ -24,6 +24,7 @@ A [HubDeck](https://github.com/Przemotar/hubdeck) plugin that puts KDE Plasma 6 
 | **Screen off** | Press to turn the screens off until you move the mouse or press a key. |
 | **Display switch** | Press to open Plasma's screen chooser, as Meta+P does. |
 | **Notification count** | Counts the notifications that came in and weren't dismissed, and is on while there are any. Press to start the count again. |
+| **Open app** | Press to bring an app's window to the front, or to open the app when it has no window. It is opened the way Plasma's own menu opens it: by KDE, as a program of its own and not as a part of HubDeck. With several windows open, each press brings the next one forward. Can be set to open the app again every time. |
 | **Lock, sleep, leave** | Press to lock the screen, to sleep (two presses), or to open Plasma's own log out, restart or shut down prompt, which still asks before doing it. |
 | **Restart Plasma shell** | Restarts the panels, the desktop and notifications when they misbehave; windows and programs stay open. Press once to arm it ("Press again to restart"), again within 3 seconds to restart. |
 
@@ -56,6 +57,19 @@ busctl --user --json=pretty call org.kde.kglobalaccel /component/kwin org.kde.kg
 Type the name as listed (upper and lower case don't matter). A name the component doesn't have
 shows "Unknown shortcut" on the key; a component that doesn't exist shows "Unknown component".
 
+## Finding an app's name
+
+**Open app** takes the name of the app's desktop file without `.desktop`: `org.kde.dolphin` for
+Dolphin. Upper and lower case don't matter. This lists the desktop files in every folder the
+plugin looks in, your own first (add `| grep -i dolphin` to search):
+
+```bash
+echo "${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" | tr ':' '\n' | while read d; do ls "$d/applications" 2>/dev/null; done
+```
+
+A desktop file in a folder below `applications` has that folder in its name, with a dash:
+`kde/kate.desktop` is `kde-kate`.
+
 ## Good to know
 
 - **Night Light is suspended, not switched off.** The key runs Plasma's own "Suspend/Resume Night
@@ -86,6 +100,22 @@ shows "Unknown shortcut" on the key; a component that doesn't exist shows "Unkno
   HubDeck or the Plasma shell restarts, and may differ from the bell's number. A notification
   whose pop-up only timed out still counts (it is in Plasma's history); one you dismiss, or that
   its program takes back, doesn't.
+- **Open app is not HubDeck's own "open".** HubDeck starts a program itself, so the program runs
+  as a part of HubDeck. **Open app** hands the app's desktop file to KDE's launcher
+  (`kioclient exec`), which follows all of that file and starts the app as a systemd unit of its
+  own, as the application menu does. When KDE can't start the app it says why in a window of its
+  own, and the key shows "Didn't work".
+- **Which windows are an app's.** KWin knows which desktop file each window belongs to, and the
+  key goes by that, not by the window's title. Bringing a window forward also takes it out of
+  the minimized state and, unless you changed that in System Settings, switches to its virtual
+  desktop. Windows the task bar leaves out don't count. If a press opens the app again although
+  it is open, KWin has another name for its windows: see [Not yet run on Plasma](#not-yet-run-on-plasma)
+  for the command that shows it, and put the `resourceClass` it prints into "Its windows' class".
+- **A newly opened app and the focus.** A press on the deck is not a key press on the PC, so
+  KDE can't tell that you asked for the window. KWin still gives a new window the focus while
+  "Focus stealing prevention" (System Settings, Window Behavior, Focus) is None or Low, and Low is its
+  default; set higher, the new window opens behind the one you are in. Bringing an open window to
+  the front works at every setting, because KWin does that itself.
 - **Screen off may also lock**, if "lock after the screen turns off" is set in System Settings.
 - **Typed, not picked.** HubDeck's settings are fixed when the plugin loads, so the shortcut name
   and the desktop are text you type, not lists.
@@ -99,6 +129,7 @@ shows "Unknown shortcut" on the key; a component that doesn't exist shows "Unkno
 - For **Power profile**, **Battery**, **Wi-Fi** and **Bluetooth**: `gdbus`, part of GLib (Fedora
   has it), to see changes made elsewhere at once.
 - For **Keep awake**: `systemd-inhibit` (part of systemd) and `tail` (coreutils).
+- For **Open app**: `kioclient`, part of KDE's kde-cli-tools (`command -v kioclient` prints where it is).
 - For **Battery**: UPower. For **Wi-Fi**: NetworkManager. For **Bluetooth**: BlueZ, and `rfkill`
   (util-linux) to turn it back on after Plasma's own switch turned it off.
 
@@ -117,7 +148,7 @@ The actions then appear under "What should it do?", in a group called **KDE Plas
 ## Not yet run on Plasma
 
 Every interface the plugin uses was read in KDE's and tuned's source (kwin, kglobalacceld,
-plasma-workspace, spectacle, kactivitymanagerd, powerdevil, kscreen, bluedevil, bluez-qt, networkmanager-qt; December 2026). All of it was tested against a fake Plasma (see [Tests](#tests)), not on a real desktop. These commands
+plasma-workspace, spectacle, kactivitymanagerd, powerdevil, kscreen, bluedevil, bluez-qt, networkmanager-qt, kio, kde-cli-tools, kconfig; December 2026). All of it was tested against a fake Plasma (see [Tests](#tests)), not on a real desktop. These commands
 check each thing the plugin relies on, on your PC. If one answers differently from what is written
 here, that is a bug to report.
 
@@ -384,6 +415,45 @@ busctl --user --json=short monitor --match="type='method_call',path='/org/freede
 notify-send "HubDeck test" "Dismiss me"
 ```
 
+**Open app.** The first should open Dolphin (any desktop file listed under
+[Finding an app's name](#finding-an-apps-name) will do). The second should then list a unit
+named `app-org.kde.dolphin@….service`: Dolphin runs on its own, not inside the terminal or
+HubDeck.
+
+```bash
+kioclient exec /usr/share/applications/org.kde.dolphin.desktop
+```
+
+```bash
+systemctl --user list-units 'app-org.kde.dolphin*'
+```
+
+This should list every open window: rows that start with `0_` and the window's id in braces,
+then its title. (Further down come the other desktops, then the windows once more.)
+
+```bash
+busctl --user --json=pretty call org.kde.KWin /WindowsRunner org.kde.krunner1 Match s ""
+```
+
+Put one of those ids, braces included, in place of the zeros. The first should print what KWin
+knows about the window, with `desktopFile` (the name **Open app** goes by) and `resourceClass`;
+the second should bring the window to the front:
+
+```bash
+busctl --user --json=pretty call org.kde.KWin /KWin org.kde.KWin getWindowInfo s "{00000000-0000-0000-0000-000000000000}"
+```
+
+```bash
+busctl --user call org.kde.KWin /WindowsRunner org.kde.krunner1 Run ss "0_{00000000-0000-0000-0000-000000000000}" ""
+```
+
+This one turns the pointer into a cross and prints the same for the window you click, which is
+the quick way to a window's `desktopFile` and `resourceClass`:
+
+```bash
+busctl --user --json=pretty call org.kde.KWin /KWin org.kde.KWin queryWindowInfo
+```
+
 **Live updates.** Leave this running, then switch desktop, suspend Night Light and toggle Do Not
 Disturb with the mouse. Each should print a line (`currentChanged`, or `PropertiesChanged` with
 `inhibited` or `Inhibited` in it). Ctrl+C stops it.
@@ -405,6 +475,11 @@ system bus, where only root may run `busctl monitor`, so their changes are watch
 `gdbus monitor`, one for each, started when a control of that kind is first used. `dial.js` draws the dial's screen as SVG. HubDeck starts it and talks to it over a local WebSocket; see
 HubDeck's `docs/PLUGINS.md`. No packages are needed to run it.
 
+**Open app** finds the app's desktop file in the XDG data folders, asks KWin's window runner (the
+one KRunner uses to find windows) for all windows and KWin for the desktop file of each, and has
+that runner bring the app's window forward. With no window, it runs `kioclient exec` on the desktop
+file, without HubDeck's own variables in its environment and from your home folder.
+
 Do Not Disturb goes through the shortcut and not through the notification server's `Inhibit` call,
 because Plasma ends such an inhibition as soon as its caller leaves the bus: a one-shot `busctl`
 call would switch it straight back off.
@@ -413,7 +488,7 @@ call would switch it straight back off.
 
 The tests run the plugin against a fake HubDeck and a fake Plasma (`test/mock-plasma.py`) on a
 private session bus, so they need no Plasma and touch nothing on your desktop. `test/bin` holds
-stand-ins that send the plugin's system-bus calls to that private bus and record `systemctl`, `loginctl`, `rfkill` and `systemd-inhibit`. They need
+stand-ins that send the plugin's system-bus calls to that private bus and record `systemctl`, `loginctl`, `rfkill`, `systemd-inhibit` and `kioclient`. They need
 `dbus-run-session`, Python 3 and `dbus-next`:
 
 ```bash

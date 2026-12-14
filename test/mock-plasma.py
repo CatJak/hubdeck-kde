@@ -4,7 +4,8 @@
 On the bus it is started on (a private one, from dbus-run-session) it serves:
   org.kde.kglobalaccel            /component/kwin, /component/plasmashell and
                                   /component/org_kde_spectacle_desktop (org.kde.kglobalaccel.Component)
-  org.kde.KWin                    /VirtualDesktopManager
+  org.kde.KWin                    /VirtualDesktopManager, /WindowsRunner (org.kde.krunner1) and
+                                  /KWin (getWindowInfo)
   org.kde.KWin.NightLight         /org/kde/KWin/NightLight
   org.freedesktop.Notifications   /org/freedesktop/Notifications (the Inhibited property)
   org.freedesktop.UPower.PowerProfiles   (on a real PC this one is on the system bus)
@@ -19,7 +20,9 @@ Like the real ones: invokeShortcut does nothing and returns no error for an unkn
 "Toggle Night Color" suspends or resumes Night Light and does nothing while it is disabled;
 "toggle do not disturb" flips Inhibited; setting `current` to an unknown desktop id is ignored;
 setClipboardContents ignores an empty text; a Bluetooth adapter can't be powered while the radio
-is blocked (the file $FAKE_SYSTEMCTL_LOG.btblocked exists; test/bin/rfkill removes it).
+is blocked (the file $FAKE_SYSTEMCTL_LOG.btblocked exists; test/bin/rfkill removes it); the window
+runner lists every window for an empty search, then the other desktops and the windows once
+more; getWindowInfo gives nothing for a window that isn't there.
 
 Commands on stdin:
   current <position>           switch desktop, as if from the pager (1 = the first)
@@ -36,6 +39,8 @@ Commands on stdin:
   wifi <0|1>                   wifihw <0|1> (the hardware switch)
   bt <0|1>                     Bluetooth powered elsewhere; btblock: Plasma's switch turned it off
   closenote <id> <reason>      a notification closed (1 timed out, 2 dismissed, 3 taken back)
+  window <id> <app> <class> [skip]   a window opened: its id in braces, its desktop file's name
+                               (- for none), its class; skip: the task bar leaves it out
 Logs what the plugin does as "CALL <what> <args>" on stdout.
 Needs: pip install dbus-next
 """
@@ -70,6 +75,7 @@ state = {
     "wifihw": True,
     "bt": True,
     "note": 0,
+    "windows": [],
 }
 BT_BLOCKED = os.environ.get("FAKE_SYSTEMCTL_LOG", "/nonexistent") + ".btblocked"
 
@@ -270,6 +276,53 @@ class Activities(ServiceInterface):
         return id
 
 
+class WindowsRunner(ServiceInterface):
+    """KWin's window runner, which KRunner asks for windows. A match's id is the number of what
+    running it does (0 brings the window to the front, 8 goes to a desktop), _, and the id."""
+
+    def __init__(self):
+        super().__init__("org.kde.krunner1")
+
+    @method()
+    def Match(self, query: "s") -> "a(sssuda{sv})":
+        q = query.lower()
+
+        def match(w, relevance):
+            return [f"0_{w['id']}", w["caption"], "", 100, relevance, {"subtext": Variant("s", "Activate running window on Main")}]
+
+        found = [match(w, 0.8) for w in state["windows"] if q in w["caption"].lower() or q in w["cls"].lower()]
+        for id, title in state["desktops"]:
+            if q in title.lower():
+                if id != state["current"]:
+                    found.append([f"8_{id}", title, "user-desktop", 100, 0.8, {}])
+                found += [match(w, 0.5) for w in state["windows"]]
+        return found
+
+    @method()
+    def Run(self, match: "s", action: "s"):
+        log("window run", match)
+
+
+class KWinMain(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.kde.KWin")
+
+    @method()
+    def getWindowInfo(self, uuid: "s") -> "a{sv}":
+        for w in state["windows"]:
+            if w["id"] == uuid:
+                return {
+                    "resourceClass": Variant("s", w["cls"]),
+                    "resourceName": Variant("s", w["cls"].lower()),
+                    "desktopFile": Variant("s", w["app"]),
+                    "caption": Variant("s", w["caption"]),
+                    "skipTaskbar": Variant("b", w["skip"]),
+                    "minimized": Variant("b", False),
+                    "uuid": Variant("s", uuid),
+                }
+        return {}
+
+
 class KRunner(ServiceInterface):
     def __init__(self):
         super().__init__("org.kde.krunner.App")
@@ -431,6 +484,8 @@ async def main():
     ifaces.update(desktops=Desktops(), night=NightLight(), notes=NotificationServer(), power=PowerProfiles())
     kwin.export("/VirtualDesktopManager", ifaces["desktops"])
     kwin.export("/org/kde/KWin/NightLight", ifaces["night"])
+    kwin.export("/WindowsRunner", WindowsRunner())
+    kwin.export("/KWin", KWinMain())
     kwin.export("/component/kwin", Component("kwin", lambda: ["Toggle Night Color", "Overview", "Grid View", "Window Close", "Window Quick Tile Left", "Expose", "Walk Through Windows", "Kill Window", "InvertWindow"]))
     kwin.export("/component/plasmashell", Component("plasmashell", lambda: ["show dashboard"] + (["toggle do not disturb"] if state["applet"] else [])))
     kwin.export("/component/org_kde_klipper", Component("org.kde.klipper", lambda: ["show-on-mouse-pos", "cycleNextAction"]))
@@ -532,6 +587,8 @@ async def main():
                 ifaces["bt"].emit_properties_changed({"Powered": False})
             case ["closenote", id, reason]:
                 ifaces["notes"].NotificationClosed(int(id), int(reason))
+            case ["window", id, app, cls, *skip]:
+                state["windows"].append({"id": id, "app": "" if app == "-" else app, "cls": cls, "caption": f"A window of {cls}", "skip": bool(skip)})
             case ["kwin", "0"]:
                 for name in KWIN_NAMES:
                     await kwin.release_name(name)

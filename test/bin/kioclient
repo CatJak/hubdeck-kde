@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stand-in for kioclient in the tests: records the command, whether HubDeck's token came along
+# and the folder it ran in. Like the real one when KDE can't start an app, it ends with 1 for a
+# desktop file named broken.desktop.
+echo "kioclient $* token=${HUBDECK_TOKEN:-none} in=$PWD" >> "${FAKE_SYSTEMCTL_LOG:?}"
+case "$2" in
+  */broken.desktop)
+    echo "Could not find the program 'nosuchprogram'" >&2
+    exit 1
+    ;;
+esac
+exit 0

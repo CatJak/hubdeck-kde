@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kde",
   "name": "KDE Plasma",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "command": "node plugin.js",
   "permissions": [
     "processes"
@@ -586,6 +586,47 @@
         "press"
       ],
       "params": []
+    },
+    {
+      "id": "app",
+      "name": "Open app",
+      "description": "Brings an app's window to the front, or opens the app when it has none, the way Plasma's own menu opens it.",
+      "icon": "rocket",
+      "inputs": [
+        "press"
+      ],
+      "params": [
+        {
+          "key": "app",
+          "label": "App",
+          "type": "text",
+          "default": "",
+          "help": "Its desktop file's name without .desktop, e.g. org.kde.dolphin. The README has the command that lists them."
+        },
+        {
+          "key": "open",
+          "label": "If it is already open",
+          "type": "select",
+          "default": "front",
+          "options": [
+            [
+              "front",
+              "Bring its window to the front"
+            ],
+            [
+              "again",
+              "Open it again"
+            ]
+          ]
+        },
+        {
+          "key": "window",
+          "label": "Its windows' class",
+          "type": "text",
+          "default": "",
+          "help": "Leave blank. Set it only if the key opens the app again although it is open; the README has the command that shows a window's class."
+        }
+      ]
     }
   ]
 }

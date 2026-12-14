@@ -2,8 +2,8 @@
 // (test/mock-plasma.py) on a private session bus. Run with `npm test`.
 
 import { spawn, execFileSync } from "node:child_process";
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -14,6 +14,14 @@ const root = join(here, "..");
 const systemctlLog = join(mkdtempSync(join(tmpdir(), "hubdeck-kde-")), "systemctl.log");
 const systemctl = () => { try { return readFileSync(systemctlLog, "utf8").trim().split("\n"); } catch { return []; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---- desktop files, for Open app: the user's own folder and two shared ones ----
+const apps = dirname(systemctlLog);
+const desktopFile = (folder, id) => join(apps, folder, "applications", `${id}.desktop`);
+for (const [folder, id] of [["own", "org.kde.dolphin"], ["own", "com.example.Editor"], ["shared", "org.kde.dolphin"], ["shared", "steam"], ["shared", "broken"], ["shared", "kde/kate"], ["more", "org.mozilla.firefox"]]) {
+  mkdirSync(dirname(desktopFile(folder, id)), { recursive: true });
+  writeFileSync(desktopFile(folder, id), "[Desktop Entry]\nType=Application\nName=An app\nExec=true\n");
+}
 
 // ---- the fake Plasma ----
 const mock = spawn("python3", ["-I", join(here, "mock-plasma.py")], { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, FAKE_SYSTEMCTL_LOG: systemctlLog } });
@@ -62,7 +70,16 @@ wss.on("connection", (ws) => {
 const plugin = spawn("node", [join(root, "plugin.js")], {
   cwd: root,
   stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_SYSTEMCTL_LOG: systemctlLog, HUBDECK_PORT: String(wss.address().port), HUBDECK_PLUGIN: "io.github.catjak.kde", HUBDECK_TOKEN: "secret" },
+  env: {
+    ...process.env,
+    PATH: `${join(here, "bin")}:${process.env.PATH}`,
+    FAKE_SYSTEMCTL_LOG: systemctlLog,
+    XDG_DATA_HOME: join(apps, "own"),
+    XDG_DATA_DIRS: `${join(apps, "shared")}:${join(apps, "more")}`,
+    HUBDECK_PORT: String(wss.address().port),
+    HUBDECK_PLUGIN: "io.github.catjak.kde",
+    HUBDECK_TOKEN: "secret",
+  },
 });
 await until(() => socket, "the plugin to register");
 
@@ -115,6 +132,14 @@ const keys = {
   "keys.39": ["screenoff", {}],
   "keys.41": ["display", {}],
   "keys.42": ["notifications", {}],
+  "keys.43": ["app", {}],
+  "keys.44": ["app", { app: "org.kde.dolphin" }],
+  "keys.45": ["app", { app: "COM.EXAMPLE.editor.desktop" }],
+  "keys.46": ["app", { app: "kde-kate", open: "again" }],
+  "keys.47": ["app", { app: "steam", window: "steamwebhelper" }],
+  "keys.48": ["app", { app: "nosuchapp" }],
+  "keys.49": ["app", { app: "broken" }],
+  "keys.50": ["app", { app: "org.mozilla.firefox" }],
 };
 const toHubDeck = (m) => socket.send(JSON.stringify(m));
 for (const [context, [action, settings]] of Object.entries(keys)) toHubDeck({ event: "willAppear", action, context, settings });
@@ -131,6 +156,8 @@ const notify = (replaces = 0) =>
 /** Is the plugin's keep-awake helper running? */
 const awake = () => { try { execFileSync("pgrep", ["-f", `tail --pid=${plugin.pid} `]); return true; } catch { return false; } };
 const calls = (text) => mockOut.split("\n").filter((l) => l === `CALL ${text}`).length;
+/** How often KDE's launcher was run on a desktop file. */
+const opened = (file) => systemctl().filter((l) => l.startsWith(`kioclient exec ${file ?? ""}`)).length;
 
 let passed = 0;
 async function step(name, body) {
@@ -641,6 +668,69 @@ try {
     await title("keys.42", "Notifications\n0", "pressed");
   });
 
+  // ---- open app ----
+  await step("open app: a key with no app set says so", async () => {
+    press("keys.43");
+    await title("keys.43", "Set an\napp", "pressed");
+  });
+  await step("open app: an app with no window is opened by KDE's launcher, from the home folder and without HubDeck's token", async () => {
+    press("keys.44");
+    await title("keys.44", "Opening…", "pressed");
+    // the user's own desktop file comes before a shared one of the same name
+    await until(() => systemctl().includes(`kioclient exec ${desktopFile("own", "org.kde.dolphin")} token=none in=${homedir()}`), () => `the launch; ran ${JSON.stringify(systemctl().filter((l) => l.startsWith("kioclient")))}`);
+    assert.equal(opened(), 1);
+  });
+  await step("open app: an id in other capitals, with .desktop, in a second shared folder or a folder below is found", async () => {
+    press("keys.45");
+    await until(() => opened(desktopFile("own", "com.example.Editor")) === 1, "the editor");
+    press("keys.50");
+    await until(() => opened(desktopFile("more", "org.mozilla.firefox")) === 1, "Firefox");
+    press("keys.46");
+    await until(() => opened(desktopFile("shared", "kde/kate")) === 1, "Kate");
+  });
+  await step("open app: an open app's window comes to the front, and the app isn't opened again", async () => {
+    await plasma("window {w1} org.kde.dolphin org.kde.dolphin");
+    press("keys.44");
+    await called("window run 0_{w1}");
+    await sleep(200);
+    assert.equal(opened(desktopFile("own", "org.kde.dolphin")), 1);
+  });
+  await step("open app: with several windows each press goes on to the next", async () => {
+    await plasma("window {w2} org.kde.dolphin org.kde.dolphin");
+    press("keys.44");
+    await called("window run 0_{w2}");
+    press("keys.44");
+    await until(() => calls("window run 0_{w1}") === 2, "the first window again");
+  });
+  await step("open app: other apps' windows, and windows the task bar leaves out, don't count", async () => {
+    await plasma("window {w3} org.mozilla.firefox firefox skip");
+    press("keys.50");
+    await until(() => opened(desktopFile("more", "org.mozilla.firefox")) === 2, "Firefox opened");
+    assert.equal(calls("window run 0_{w3}"), 0);
+  });
+  await step("open app: set to open again, the app is opened although it has a window", async () => {
+    await plasma("window {w4} kde-kate kate");
+    press("keys.46");
+    await until(() => opened(desktopFile("shared", "kde/kate")) === 2, "Kate opened again");
+    assert.equal(calls("window run 0_{w4}"), 0);
+  });
+  await step("open app: a window class set by hand finds a window KWin knows no app for", async () => {
+    await plasma("window {w5} - SteamWebHelper");
+    press("keys.47");
+    await called("window run 0_{w5}");
+    assert.equal(opened(desktopFile("shared", "steam")), 0);
+  });
+  await step("open app: an app that isn't installed says so, and nothing is run", async () => {
+    const before = opened();
+    press("keys.48");
+    await title("keys.48", "No app\nnosuchapp", "pressed");
+    assert.equal(opened(), before);
+  });
+  await step("open app: when KDE can't start the app the key says so", async () => {
+    press("keys.49");
+    await title("keys.49", "Didn't\nwork", "pressed");
+  });
+
   // ---- KWin coming and going ----
   await step("KWin quitting is noticed at once", async () => {
     await plasma("current 3");
@@ -650,6 +740,11 @@ try {
     await title("keys.9", "Night Light\nunavailable", "KWin gone");
     press("keys.0");
     await title("keys.0", "Shortcuts\nunavailable", "pressed with no kglobalaccel");
+  });
+  await step("open app: without KWin's list of windows the app is opened all the same", async () => {
+    const before = opened(desktopFile("own", "org.kde.dolphin"));
+    press("keys.44");
+    await until(() => opened(desktopFile("own", "org.kde.dolphin")) === before + 1, "the launch");
   });
   await step("KWin coming back is noticed at once", async () => {
     await plasma("kwin 1");

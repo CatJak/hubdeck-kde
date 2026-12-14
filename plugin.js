@@ -2,18 +2,21 @@
 // window and screenshot shortcuts, virtual desktops (and a Desktop dial), activities, keyboard
 // layouts, Night Light, Do Not Disturb, the power profile, KRunner, the clipboard (and a
 // Clipboard dial), keeping the PC awake, the battery, Wi-Fi and Bluetooth, turning the screen
-// off, the display chooser, a notification count, locking and leaving the session, and
-// restarting the Plasma shell.
+// off, the display chooser, a notification count, opening an app or bringing its window to the
+// front, locking and leaving the session, and restarting the Plasma shell.
 //
 // Talks to KWin, kglobalacceld, Plasma and its services over the D-Bus session bus, and to the
 // power-profiles service, UPower, NetworkManager and BlueZ on the system bus, with `busctl`; uses
-// `systemctl` and `loginctl` for the shell, sleep and the lock, `systemd-inhibit` to keep awake
-// and `rfkill` to unblock Bluetooth. `dial.js` draws the dial. Needs Node 22 or later; no
-// packages. See README.md.
+// `systemctl` and `loginctl` for the shell, sleep and the lock, `systemd-inhibit` to keep awake,
+// `rfkill` to unblock Bluetooth and `kioclient` to open an app. `dial.js` draws the dial. Needs
+// Node 22 or later; no packages. See README.md.
 
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
 const draw = require("./dial.js");
 
 const ACCEL = "org.kde.kglobalaccel";
@@ -37,7 +40,8 @@ const POWERDEVIL = "org_kde_powerdevil";
 
 function run(program, args, timeout = 8000) {
   return new Promise((resolve, reject) => {
-    execFile(program, args, { timeout }, (err, stdout, stderr) => {
+    // KWin's list of windows carries a picture for each window that has no icon of its own
+    execFile(program, args, { timeout, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new Error((stderr || err.message).trim()));
       else resolve(stdout);
     });
@@ -821,6 +825,104 @@ function stopAwake() {
   renderAll();
 }
 
+// ---------- opening an app ----------
+//
+// A press brings the app's window to the front, or opens the app as Plasma's own menu does:
+// `kioclient exec` runs KDE's launcher (KIO) on the app's desktop file. That follows the whole
+// desktop file and starts the app as its own systemd unit, not as a child of HubDeck.
+
+/** Where desktop files are, the user's own first: `applications` in the XDG data folders. */
+function appFolders() {
+  const own = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share");
+  const shared = (process.env.XDG_DATA_DIRS || "/usr/local/share:/usr/share").split(":").filter(Boolean);
+  return [own, ...shared].map((folder) => path.join(folder, "applications"));
+}
+
+/**
+ * The desktop file of an app typed by its id, capitals aside: { id, file }, or undefined. A file
+ * in a folder below `applications` has that folder in its id, with a dash: kde/kate is kde-kate.
+ */
+async function findApp(typed) {
+  for (const folder of appFolders()) {
+    const files = await fs.readdir(folder, { recursive: true }).catch(() => []);
+    const ids = files.filter((f) => f.endsWith(".desktop")).map((f) => [f.slice(0, -".desktop".length).replaceAll(path.sep, "-"), f]);
+    const [id, file] = ids.find(([name]) => name === typed) ?? ids.find(([name]) => name.toLowerCase() === typed.toLowerCase()) ?? [];
+    if (file) return { id, file: path.join(folder, file) };
+  }
+}
+
+/**
+ * An app's windows, each as what KWin's window runner takes to bring it to the front, in KWin's
+ * order. For an empty search the runner lists every window, and KWin then says which app each
+ * belongs to. Windows the task bar leaves out are left out here too.
+ */
+async function appWindows(id, windowClass) {
+  const [matches] = await call(KWIN, "/WindowsRunner", "org.kde.krunner1", "Match", "s", "");
+  // a match is "<what running it does>_<id>"; a window's id is in braces, a desktop's isn't
+  const found = new Map();
+  for (const [match] of matches) {
+    const window = match.split("_")[1];
+    if (window?.startsWith("{") && !found.has(window)) found.set(window, match);
+  }
+  const want = (windowClass || id).toLowerCase();
+  const is = (value) => typeof value?.data === "string" && value.data.toLowerCase().replace(/\.desktop$/, "") === want;
+  const windows = await Promise.all(
+    [...found].map(async ([window, match]) => {
+      // { property: { type, data } }; empty for a window that closed meanwhile
+      const [info] = await call(KWIN, "/KWin", "org.kde.KWin", "getWindowInfo", "s", window);
+      const ours = is(info.desktopFile) || is(info.resourceClass) || (windowClass !== "" && is(info.resourceName));
+      return ours && info.skipTaskbar?.data !== true ? match : null;
+    }),
+  );
+  return windows.filter(Boolean);
+}
+
+/** app id -> the window a press brought forward last, so that the next press goes on from it */
+const lastWindow = new Map();
+
+/** Runs KDE's launcher on a desktop file. Resolves with nothing once the app is started, or with why not. */
+function openApp(file) {
+  // the app gets this environment, which must not carry HubDeck's port and token along
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("HUBDECK_")));
+  return new Promise((resolve) => {
+    // when KDE can't start the app it says so in a window of its own, and kioclient stays until that is closed
+    execFile("kioclient", ["exec", file], { cwd: os.homedir(), env, timeout: 120_000 }, (err, stdout, stderr) =>
+      resolve(err ? { missing: err.code === "ENOENT", said: (stderr || err.message).trim() } : undefined),
+    );
+  });
+}
+
+async function appPress(context, settings) {
+  const typed = String(settings?.app ?? "").trim().replace(/\.desktop$/i, "");
+  if (!typed) return notice(context, "Set an\napp");
+  const app = await findApp(typed);
+  if (!app) {
+    logOnce(`open app: no ${typed}.desktop in ${appFolders().join(", ")}`);
+    return notice(context, `No app\n${short(typed, 14)}`);
+  }
+  if ((settings?.open ?? "front") !== "again") {
+    const windows = await appWindows(app.id, String(settings?.window ?? "").trim()).catch((e) => {
+      // without KWin's list of windows the key still opens the app
+      logOnce(`open app: cannot ask KWin for the windows (${e.message})`);
+      return [];
+    });
+    if (windows.length) {
+      const next = windows[(windows.indexOf(lastWindow.get(app.id)) + 1) % windows.length];
+      lastWindow.set(app.id, next);
+      return void (await call(KWIN, "/WindowsRunner", "org.kde.krunner1", "Run", "ss", next, ""));
+    }
+  }
+  notice(context, "Opening…");
+  const failed = await openApp(app.file);
+  if (!failed) return;
+  if (failed.missing) {
+    logOnce("open app: kioclient isn't installed; it comes with KDE's kde-cli-tools");
+    return notice(context, "kioclient\nmissing");
+  }
+  log(`open app: KDE could not open ${app.file}: ${failed.said}`);
+  notice(context, "Didn't\nwork");
+}
+
 // ---------- screen off, display chooser ----------
 
 /** Runs one of PowerDevil's shortcuts; the key says so when this Plasma doesn't have it. */
@@ -1119,6 +1221,8 @@ async function press(context, { action, settings }) {
         return void (await displayPress());
       case "notifications":
         return noteReset();
+      case "app":
+        return await appPress(context, settings);
     }
   } catch (e) {
     log(`${action}: ${e.message}`);

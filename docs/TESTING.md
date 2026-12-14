@@ -1,6 +1,6 @@
 # Testing on the PC
 
-For version 0.5.0. Nothing here has run on real Plasma yet. Work down the list; for anything that
+For version 0.6.0. Nothing here has run on real Plasma yet. Work down the list; for anything that
 fails, note the action, what the key showed, and the output of its "if it fails" command. That is
 all the next session needs.
 
@@ -13,8 +13,8 @@ git clone https://github.com/CatJak/hubdeck-kde ~/.local/share/dev.hubdeck.app/p
 Already cloned: `git pull` in that folder. Then quit HubDeck completely and start it again.
 
 1. `node --version` prints 22 or higher.
-2. HubDeck's Plugins page lists **KDE Plasma** 0.5.0, and "What should it do?" has a
-   **KDE Plasma** group with 22 actions. If not: the manifest didn't load; send HubDeck's log.
+2. HubDeck's Plugins page lists **KDE Plasma** 0.6.0, and "What should it do?" has a
+   **KDE Plasma** group with 23 actions. If not: the manifest didn't load; send HubDeck's log.
 3. Plugin problems are lines starting `kde:` in HubDeck's log. Send any you see.
 
 ## The actions
@@ -79,11 +79,29 @@ S="busctl --system --json=short"
 | 44 | Notification count | Run `notify-send test one` twice; dismiss one pop-up; let the other time out; press | `Notifications / 0`, then 1, 2; dismissing gives 1; the timed-out one stays counted; a press gives 0 | The monitor command under "Notification count" in the README, while sending one |
 | 45 | Notification count | With a count above 0, restart the shell (13) | Back to 0 | |
 
+## New in 0.6.0
+
+Rows 1 to 45 keep their numbers. The app in these rows is Dolphin; any app does, by the name of
+its desktop file (the README's "Finding an app's name" has the command that lists them).
+
+| # | Action, settings | Do | Expect | If it fails, run |
+|---|---|---|---|---|
+| 46 | Open app: `org.kde.dolphin` | Close every Dolphin window; press | `Opening…` on the key for a moment; Dolphin opens and has the keyboard focus | `kioclient exec /usr/share/applications/org.kde.dolphin.desktop` |
+| 47 | Open app: `org.kde.dolphin` | With Dolphin open from 46: `systemctl --user list-units 'app-org.kde.dolphin*'`; then quit HubDeck | A unit `app-org.kde.dolphin@….service` is listed; Dolphin stays open when HubDeck quits | `systemctl --user status 'app-org.kde.dolphin*'` |
+| 48 | Open app: `org.kde.dolphin` | Click another app's window, then press | Dolphin's window comes to the front and has the focus; no second Dolphin opens | `$B call org.kde.KWin /WindowsRunner org.kde.krunner1 Match s ""`, then `getWindowInfo` from the README with one of Dolphin's ids |
+| 49 | Open app: `org.kde.dolphin` | Minimize Dolphin and press; move Dolphin to another virtual desktop and press | It comes back from the task bar; KWin switches to its desktop | |
+| 50 | Open app: `org.kde.dolphin` | Open a second Dolphin window (Ctrl+N); click another app; press three times | Each press brings a Dolphin window forward, the two in turn | |
+| 51 | Open app: `org.kde.dolphin`, "Open it again" | Press with Dolphin open | A second Dolphin window opens | |
+| 52 | Open app: `ORG.KDE.Dolphin.desktop` | Press | The same as 48: capitals and `.desktop` don't matter | The command under "Finding an app's name" in the README |
+| 53 | Open app: `nosuchapp` | Press | `No app / nosuchapp`; a `kde: open app: no nosuchapp.desktop in …` line in HubDeck's log lists the folders that were searched | |
+| 54 | Open app: an app that isn't KDE's, one from Flatpak, and one that runs through XWayland (Steam, say) | Press each twice | First press opens it, second brings it forward. If the second opens it again: the README's `queryWindowInfo` command, click the window, put its `resourceClass` into "Its windows' class" and try again | `busctl --user --json=pretty call org.kde.KWin /KWin org.kde.KWin queryWindowInfo` |
+| 55 | Open app: Konsole (`org.kde.konsole`) | Press in a HubDeck that has been running a while; in the new Konsole run `pwd` and `env \| grep HUBDECK` | Your home folder; no `HUBDECK_` variables | |
+
 ## Across everything
 
 | # | Do | Expect |
 |---|---|---|
-| 25 | Read every key's text | Both lines fit. Note any that are cut: `Do Not Disturb`, `Night Light / off in Settings`, `Power profiles / unavailable`, `Bluetooth / unavailable`, `Wi-Fi is off / by its switch`, `systemd-inhibit / missing` are the long ones |
+| 25 | Read every key's text | Both lines fit. Note any that are cut: `Do Not Disturb`, `Night Light / off in Settings`, `Power profiles / unavailable`, `Bluetooth / unavailable`, `Wi-Fi is off / by its switch`, `systemd-inhibit / missing`, `No app / org.kde.dolph…` are the long ones |
 | 26 | Restart the shell (13) and watch keys 8, 10, 16 | Do Not Disturb says "Notifications not running" briefly, then recovers by itself |
 | 27 | Change a key's settings in HubDeck | The key updates without a restart |
 | 28 | Switch HubDeck profile or page and back | Keys show the right state again at once |

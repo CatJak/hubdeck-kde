@@ -1,6 +1,6 @@
 # Handoff: adding more features
 
-Written 2026-12-13, at version 0.5.0 (22 actions, 74 end-to-end checks). The owner is away from
+Written 2026-12-14, at version 0.6.0 (23 actions, 85 end-to-end checks). The owner is away from
 the PC and wants more features built first, then one round of testing on real hardware. So:
 build against the fakes, verify every interface in KDE's source, and keep the README's check
 commands complete, because those commands are how the owner tests.
@@ -34,11 +34,48 @@ knobs, faders, a dial with a round 240x240 screen).
 | `display` | `org.kde.kscreen.osdService /org/kde/kscreen/osdService showActionSelector`, D-Bus activated | kscreen `osd/` (XML, `osdmanager.cpp`, CMake service file) |
 | `notifications` | monitor: `Notify` calls, the server's `method_return` (the id), `NotificationClosed`; reason 1 (timed out) stays counted | plasma-workspace `libnotificationmanager` `server.cpp`, `server_p.cpp`, `abstractnotificationsmodel.cpp` |
 | `session` | `loginctl lock-session`, `systemctl suspend`, `org.kde.LogoutPrompt` | logout-greeter XML |
+| `app` | The desktop file is found in the XDG data folders. Windows: `org.kde.KWin /WindowsRunner` (`org.kde.krunner1`) `Match ""` lists them, `/KWin getWindowInfo` gives each one's `desktopFile`, `resourceClass`, `skipTaskbar`; `Run` brings one forward. Launch: `kioclient exec <desktop file>` | kwin `plugins/krunner-integration/windowsrunnerinterface.cpp`, `dbusinterface.cpp`, `activation.cpp`, `x11window.cpp`, `xdgshellwindow.cpp`; kde-cli-tools `kioclient/kioclient.cpp`; kio `gui/openurljob.cpp`, `kprocessrunner.cpp`, `systemd/systemdprocessrunner.cpp`; kconfig `kdesktopfile.cpp` |
 
 Not built, by the owner's choice during the 0.5.0 session: the keyboard backlight. Its interface
 was read (powerdevil: shortcuts `Toggle Keyboard Backlight`, `Increase/Decrease Keyboard
 Brightness`; object `/org/kde/Solid/PowerManagement/Actions/KeyboardBrightnessControl`, which
 exists only on a PC with a backlight). Don't add it unless asked.
+
+What the source says about `app` (0.6.0), for whoever changes it:
+
+- HubDeck's own launch (`core.launch`, CatJak/hubdeck `app/src-tauri/src/system.rs`) splits the
+  desktop file's `Exec` on spaces and spawns it as HubDeck's child. That is what this replaces.
+- `kioclient exec <file>` runs `KIO::OpenUrlJob`, which for a desktop file runs
+  `KIO::ApplicationLauncherJob`: with systemd 250 or later the app becomes
+  `app-<name>@<random>.service` in `app.slice`, and gets **kioclient's environment** (so the
+  plugin takes `HUBDECK_*` out) and the desktop file's `Path` or the home folder. It ends with 1
+  when the job failed, after KDE showed the error in a window of its own.
+- `kstart --application <name>` was the first plan and is worse for a plugin, as its code reads
+  (kde-cli-tools `kstart/kstart.cpp`): it ends with 0 whatever happened, needs the name in its
+  exact capitals (kservice `serviceByDesktopName`), and for a name it doesn't know nothing ever
+  quits its event loop. Its errors, like kioclient's, are Qt log messages: Qt sends those to
+  the journal instead of stderr when it is built with journald and the program has no terminal
+  (qtbase `qlogging.cpp`), so a child's stderr can't be relied on. kioclient's exit code can.
+- Neither gets an activation token, because neither has a window (kio `kprocessrunner.cpp`). KWin
+  gives a new Wayland window the focus anyway while focus stealing prevention is None or Low
+  (`Workspace::mayActivateOnMap`), but raises an open window only with a token
+  (`Workspace::mayActivate`). `WindowsRunner::Run` calls `workspace()->activateWindow()` inside
+  KWin, so it needs none.
+- `invokeShortcut` gets no token either (kglobalacceld `component.cpp`), so the `_launch`
+  shortcut some apps have under `/component/<name>_desktop` is no better than `kioclient`.
+- KWin has no D-Bus call for the window in front and no signal for windows opening, so the key
+  can't be "on" while the app is open and can't start its round with the window after the one in
+  front. Both need a KWin script.
+- A window's `desktopFile` is its app id on Wayland; for an X11 window it is the window's own
+  hint, else the desktop file whose `StartupWMClass` is the window's class, else empty: that is
+  what the "Its windows' class" setting is for.
+
+Not verifiable without the PC, new in 0.6.0: that `Match` with an empty search lists every window
+on the installed Plasma (KRunner itself never sends one; the code has no minimum length); that
+`kioclient` is installed (kde-cli-tools); that HubDeck's environment has the `XDG_DATA_DIRS` the
+session has, Flatpak's folders included; how long `kioclient` takes (it is a Qt program; the key
+says `Opening…` meanwhile); whether new XWayland windows get the focus (only the Wayland path was
+read). Not covered by a check against the fakes: the key's `kioclient / missing`.
 
 Not verifiable without the PC, new in 0.5.0: that `busctl monitor` on dbus-broker (Fedora)
 delivers `method_return` for a match with `sender='org.freedesktop.Notifications'` (it does on
@@ -76,6 +113,11 @@ titles fit on keys, the dial's font, and HubDeck loading `manifest.json` at all.
   of that action appears.
 - **Don't await a `coalesced` loader for a fresh value**: it returns at once while another run is
   in progress. Read directly where the value is needed straight after a change.
+- **Programs are started by KDE, not by the plugin.** A child of the plugin is a part of HubDeck.
+  `openApp` gives the desktop file to `kioclient exec`, with HubDeck's variables taken out of the
+  environment and from the home folder.
+- **A typed app is looked up as typed first, then without regard to case**, in the XDG data
+  folders in their order; a file in a folder below `applications` has the folder in its id.
 - **Dangerous presses take two** (`confirmed(context, "to sleep")`).
 - **Key texts**: two short lines, the first is the main label; `null` gives the profile's own
   label back. Problems go on the key in plain words and, once, into HubDeck's log (`logOnce`).
@@ -86,7 +128,8 @@ titles fit on keys, the dial's font, and HubDeck loading `manifest.json` at all.
 
 1. Read the interface in KDE's source, not from memory. Shallow clones work:
    `git clone --depth 1 https://github.com/KDE/<repo>` (kwin, plasma-workspace, spectacle,
-   kactivitymanagerd, kglobalacceld, powerdevil, bluedevil, plasma-nm, kscreen). Memory was wrong
+   kactivitymanagerd, kglobalacceld, powerdevil, bluedevil, plasma-nm, kscreen, kio, kde-cli-tools,
+   kservice, kcoreaddons, kconfig). Memory was wrong
    once already: the clipboard shortcut's component.
 2. Add the action to `manifest.json` (icon names: `app/src-tauri/src/engine/icons.rs` in
    CatJak/hubdeck; param types: text, multiline, number, select; `help` is allowed).
@@ -108,9 +151,13 @@ how safe; all of it must be read in source first.
 
 | Feature | How | Known |
 |---|---|---|
-| Window title or app on a key, focus an app | Needs a KWin script loaded through `org.kde.KWin /Scripting` that calls back over D-Bus | Not read; the largest item |
+| Window title or app on a key; an Open app key that is on while its app is open | Needs a KWin script loaded through `org.kde.KWin /Scripting` that calls back over D-Bus, and the plugin has no name on the bus to be called at | Not read; the largest item. Bringing an app's window forward is built (0.6.0) without a script |
 | Mic mute, volume | Shortcuts in component `kmix` | Not read; HubDeck may already do these |
 | Run-time dropdowns | Needs a change in HubDeck itself | Out of this repo |
+
+Smaller ideas that came up while building 0.6.0, none asked for: an Open app choice of a desktop
+file's own actions (Firefox's "New private window"), which `kioclient` can't run; passing a file
+or address to the app (`kioclient exec <file>` opens it in its default app already).
 
 Smaller ideas that came up while building 0.5.0, none asked for: a Keep awake choice of "sleep
 only" (the screen may still turn off); a press on the Notification count opening the applet;
@@ -121,8 +168,8 @@ build does it through `kscreen-doctor`), and calling `org.freedesktop.Notificati
 
 ## When the owner tests
 
-The checklist is `docs/TESTING.md`: 45 numbered rows covering every action (30 to 45 are the
-0.5.0 actions). The owner reports
+The checklist is `docs/TESTING.md`: 55 numbered rows covering every action (30 to 45 are the
+0.5.0 actions, 46 to 55 Open app). The owner reports
 row numbers. Keep it in step with every action added or changed.
 
 Expect a list of what failed. The README's check commands map one to one onto the actions, so ask
