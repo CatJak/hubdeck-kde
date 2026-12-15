@@ -499,4 +499,7 @@ npm test
 
 ## License
 
-MIT
+Copyright (c) 2026 CatJak
+
+GPL-3.0-or-later: you can share and change this under the terms of the GNU General Public License,
+version 3 or any later version. See [LICENSE](LICENSE).

@@ -11,6 +11,9 @@ Nothing has run on real Plasma or in real HubDeck. Everything passes against a f
 fake HubDeck. The owner's PC: Fedora 45, KDE Plasma 6, Wayland, a MasterHUB-style deck (keys,
 knobs, faders, a dial with a round 240x240 screen).
 
+License: GPL-3.0-or-later since after 0.6.0 (it was MIT). `LICENSE` is the verbatim GNU text
+(674 lines); `package.json` and the README say the same.
+
 | Action id | What | Verified in source |
 |---|---|---|
 | `shortcut` | Any global shortcut by component and name | kglobalacceld `component.cpp` |
