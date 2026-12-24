@@ -5,6 +5,30 @@ the PC and wants more features built first, then one round of testing on real ha
 build against the fakes, verify every interface in KDE's source, and keep the README's check
 commands complete, because those commands are how the owner tests.
 
+## Found in the review of 2026-12-24
+
+Being fixed in 0.6.1, on the branch `feature/serene-meitner-wgybwz`. "Ran" means reproduced against
+the fakes or HubDeck's own drawing code; "source" means only read. Nothing ran on real Plasma.
+
+1. "Press again" is kept by the key's place, and HubDeck profiles share places: arm Restart shell,
+   switch profile, and one press on Sleep there suspends the PC (ran).
+2. The dial pictures name no font: HubDeck's SVG library then uses a serif font or draws no text (ran).
+3. `show-on-mouse-pos` belongs to `plasmashell` up to Plasma 6.8, to `org.kde.klipper` from 6.9; the
+   D-Bus call that clears the history also deletes starred entries, without asking (source).
+4. From systemd 257 a `sleep` block also stops its own user: Keep awake blocks every way of
+   sleeping (source). `idle` alone is enough, PowerDevil adds "no sleep" to it.
+5. dbus-broker never gives a monitor `NameOwnerChanged` for a match with
+   `sender='org.freedesktop.DBus'` (ran on a real dbus-broker, with a fake KWin).
+6. Night Light suspended in Plasma's applet can't be resumed by the shortcut (source).
+7. A re-read that began before a knob's tick puts the old value back; `showFeedback` with a value
+   draws it as a big number out of 100 (ran).
+8. The re-read each minute puts the Clipboard dial back to the newest; control characters make
+   HubDeck refuse the picture (ran).
+9. An older message's timer takes a newer one away; nothing is drawn for hold, double press and
+   knobs (ran).
+10. HubDeck stops plugins with SIGKILL: `gdbus monitor` stays behind (ran).
+11. The notification count keeps refused and low-urgency notifications (ran, source).
+
 ## State
 
 Nothing has run on real Plasma or in real HubDeck. Everything passes against a fake Plasma and a
