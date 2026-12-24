@@ -1,6 +1,6 @@
 # Handoff
 
-Version 0.6.1, 2026-12-24: 23 actions, 103 end-to-end checks. **Nothing has run on real Plasma or in
+Version 0.6.1, 2026-12-24: 23 actions, 109 end-to-end checks. **Nothing has run on real Plasma or in
 real HubDeck.** 0.6.0 was reviewed against HubDeck's, KDE's and systemd's source; 0.6.1 fixes what that
 found. Next: the owner's first test, [TESTING.md](TESTING.md), its first ten minutes to begin with.
 
@@ -80,7 +80,7 @@ Read in KDE's source at v6.8.4 and master (December 2026), unless noted.
 |---|---|---|
 | `shortcut` | `org.kde.kglobalaccel /component/<name>` `shortcutNames`, `invokeShortcut`; works without a key assigned | kglobalacceld `component.cpp` |
 | `desktops`, `desktopdial` | `org.kde.KWin /VirtualDesktopManager` | kwin |
-| `nightlight` | Shortcut `Toggle Night Color` (kwin). KWin counts who suspends it; Plasma's applet does so on its own, and only it can take that back. Changes in 6.9 | kwin `nightlightmanager.cpp`, powerdevil `nightlightinhibitor.cpp` |
+| `nightlight` | Shortcut `Toggle Night Color` (kwin). KWin counts who suspends it; Plasma's applet does so on its own, and only it can take that back, so the plugin remembers whether the key's own suspension is there (`nightOurs`). Changes in 6.9 | kwin `nightlightmanager.cpp`, powerdevil `nightlightinhibitor.cpp` |
 | `dnd` | Shortcut `toggle do not disturb` (plasmashell); property `Inhibited` | plasma-workspace notifications applet |
 | `power` | `ActiveProfile` on the system bus | tuned ppd, by the owner; not read again |
 | `restartshell` | `plasma-plasmashell.service` | plasma-workspace |
@@ -108,7 +108,7 @@ while "Focus stealing prevention" is None or Low, its default.
 
 ## What was checked, and how
 
-- **Against the fakes** (`npm test`): everything above, 103 checks. The new ones fail on 0.6.0's code.
+- **Against the fakes** (`npm test`): everything above, 109 checks. The new ones fail on 0.6.0's code.
 - **On a real dbus-broker** (v35, with the fakes on it): the whole suite passes. Not Fedora's own build,
   bus policy or SELinux.
 - **In HubDeck 0.2.9's own code** (its plugin and drawing modules, compiled outside the app): the dial's

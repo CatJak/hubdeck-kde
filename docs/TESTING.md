@@ -122,6 +122,7 @@ New in 0.6.1:
 | 60 | Clipboard dial | Turn to an older entry and wait 2 minutes | It stays there | |
 | 61 | Any | Quit HubDeck and run the check | Nothing is listed | Left behind |
 | 62 | Desktop dial, with a press on the dial and also something on its **hold** | Press | The Overview opens. If nothing happens, note HubDeck's version | |
+| 63 | Desktop dial and Clipboard dial, each on a **knob** | Turn; press the Clipboard one | The dial names the desktop or the entry each turn goes to; "Copied" | |
 
 ## Check commands
 

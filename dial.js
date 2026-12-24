@@ -21,6 +21,7 @@ const clean = (s) =>
 
 const esc = (s) => clean(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 
+/** One line of at most n characters. */
 function cut(s, n) {
   const letters = [...clean(s)];
   return letters.length > n ? letters.slice(0, Math.max(1, n - 1)).join("").trimEnd() + "…" : letters.join("");
@@ -118,4 +119,4 @@ function notice(s) {
   return svg(second ? text(112, 22, FG, first, 600) + text(142, 22, FG, second, 600) : text(128, 22, FG, first, 600));
 }
 
-module.exports = { desktops, clipboard, notice };
+module.exports = { desktops, clipboard, notice, cut };

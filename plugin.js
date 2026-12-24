@@ -152,8 +152,8 @@ const plasma = {
   layouts: null,
   /** { list: [{ id, name }] in Plasma's own order, current: id } */
   activities: null,
-  /** { list: [texts], the newest first } */
-  clipboard: null,
+  /** { list: [texts], the newest first }; undefined until it was first read */
+  clipboard: undefined,
   /** { present, percent, state: UPower's number } */
   battery: null,
   /** { on, hardware } */
@@ -203,9 +203,11 @@ const loadNight = coalesced(async () => {
   try {
     const p = await props(NIGHT, "enabled", "inhibited", "running", "currentTemperature");
     plasma.night = { enabled: p.enabled, inhibited: p.inhibited, running: p.running, temperature: p.currentTemperature };
+    if (!p.inhibited) nightOurs = false;
   } catch (e) {
     if (plasma.night) log(`Night Light not reachable: ${e.message}`);
     plasma.night = null;
+    nightOurs = false;
   }
 });
 
@@ -353,6 +355,7 @@ function newestOnly(apply, after) {
       }
     } finally {
       set.busy = false;
+      set.sent++; // a loader that began meanwhile may have read what was there before
       after();
     }
   };
@@ -367,11 +370,15 @@ function newestOnly(apply, after) {
 /** The monitors running, to end them with the plugin. */
 const monitors = new Set();
 
+/** How long to wait before a monitor is started again: longer each time while it ends at once. */
+const again = (began, wait) => (Date.now() - began > 10_000 ? 3000 : Math.min(wait * 2, 60_000));
+
 /**
  * Listens on the session bus with `busctl monitor`. When it ends it is started again, and
  * `missed` reads again what may have changed meanwhile.
  */
-function startMonitor(matches, missed) {
+function startMonitor(matches, missed, wait = 3000) {
+  const began = Date.now();
   const onLines = (lines) => {
     for (const line of lines) {
       if (!line.startsWith("{")) continue;
@@ -386,9 +393,9 @@ function startMonitor(matches, missed) {
     monitors.delete(monitor);
     if (missing) return logOnce("busctl isn't installed; it is part of systemd, and nothing here works without it");
     setTimeout(() => {
-      startMonitor(matches, missed);
+      startMonitor(matches, missed, again(began, wait));
       setTimeout(missed, 500); // once it listens
-    }, 3000);
+    }, wait);
   });
   monitors.add(monitor);
 }
@@ -492,8 +499,8 @@ async function desktopTurn(context, settings, ticks, action) {
   if (!d?.list.length) return;
   const at = Math.max(0, d.list.findIndex((x) => x.id === d.current));
   const to = Math.min(d.list.length - 1, Math.max(0, at + ticks));
-  // the Desktop dial shows the desktop itself
-  if (action !== "desktopdial") caption(`${d.list[to].name} ${to + 1}/${d.list.length}`);
+  // the Desktop dial shows the desktop itself, unless it is on a knob
+  if (action !== "desktopdial" || unseen(context)) caption(`${d.list[to].name} ${to + 1}/${d.list.length}`);
   if (to !== at) await goTo(d.list[to].id);
 }
 
@@ -646,6 +653,9 @@ function nightPress(context) {
   return done;
 }
 
+/** The key suspended Night Light, and it hasn't run since: that suspension is there to take back. */
+let nightOurs = false;
+
 async function toggleNight(context) {
   await loadNight(); // what it is now, in case a change went unannounced
   const n = plasma.night;
@@ -653,16 +663,21 @@ async function toggleNight(context) {
   if (!n.enabled) return notice(context, "Turn it on\nin Settings");
   // suspends or resumes it; KWin has no shortcut that switches it off
   const toggle = () => invoke("kwin", "Toggle Night Color");
+  const becomes = async (suspended) => {
+    for (let i = 0; i < 5 && plasma.night?.inhibited !== suspended; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      await loadNight();
+    }
+    return plasma.night?.inhibited === suspended;
+  };
+  const ours = nightOurs;
   if ((await toggle()) !== "done") return notice(context, "Shortcut\nmissing");
-  if (!n.inhibited) return void setTimeout(loadNight, 500); // in case the change goes unannounced
-  for (let i = 0; i < 5 && plasma.night?.inhibited; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    await loadNight();
-  }
-  if (!plasma.night?.inhibited) return;
-  // Plasma's applet or a program suspended it, and only they can resume it: the press added a
-  // second suspension, which would have kept it off after theirs ended
-  await toggle();
+  if (!n.inhibited) return void (nightOurs = await becomes(true));
+  if ((await becomes(false)) || !plasma.night) return;
+  // Plasma's applet or a program suspended it too, and only they can take that back. Unless the
+  // press took back the key's own suspension, it added one: that must not outlast theirs
+  if (ours) nightOurs = false;
+  else await toggle();
   notice(context, "Resume it\nin the tray");
 }
 
@@ -736,6 +751,7 @@ function renderDial(context) {
   const overlay = dialOverlays.get(context);
   let uri;
   if (overlay && overlay.until > Date.now()) uri = overlay.uri;
+  else if (controls.get(context)?.action === "clipdial" && plasma.clipboard === undefined) return;
   else uri = controls.get(context)?.action === "clipdial" ? clipPicture(context) : desktopPicture();
   if (dialShown.get(context) === uri) return;
   if (!dialShown.has(context)) send({ event: "setTitle", context, title: "" }); // no label over the picture
@@ -744,6 +760,7 @@ function renderDial(context) {
 }
 
 function dialOverlay(context, words, ms = 2000) {
+  if (unseen(context)) return caption(words);
   dialOverlays.set(context, { uri: draw.notice(words), until: Date.now() + ms });
   render(context);
   setTimeout(() => render(context), ms + 50);
@@ -781,7 +798,9 @@ function clipPicture(context) {
 async function clipTurn(context, settings, ticks) {
   const c = plasma.clipboard;
   if (!c?.list.length) return;
-  clipAt.set(context, Math.min(c.list.length - 1, Math.max(0, (clipAt.get(context) ?? 0) + ticks)));
+  const to = Math.min(c.list.length - 1, Math.max(0, (clipAt.get(context) ?? 0) + ticks));
+  clipAt.set(context, to);
+  if (unseen(context)) return caption(`${draw.cut(c.list[to], 24)} ${to + 1}/${c.list.length}`);
   renderDial(context);
 }
 
@@ -808,7 +827,8 @@ async function clipPress(context) {
  * may monitor. `gdbus monitor` (part of GLib) subscribes like any program, and also reports the
  * service starting and stopping; whatever it prints, the state is read again.
  */
-function startSystemMonitor(action) {
+function startSystemMonitor(action, wait = 3000) {
+  const began = Date.now();
   const { target, load, skip } = SYSTEM[action];
   const onLines = (lines) => {
     if (lines.some((l) => l.trim() && !(skip?.test(l) && !l.includes(target.iface)))) load();
@@ -817,9 +837,9 @@ function startSystemMonitor(action) {
     monitors.delete(monitor);
     if (missing) return logOnce("gdbus isn't installed: a change made elsewhere to the power profile, battery, Wi-Fi or Bluetooth shows within a minute, not at once");
     setTimeout(() => {
-      startSystemMonitor(action);
+      startSystemMonitor(action, again(began, wait));
       setTimeout(load, 500);
-    }, 3000);
+    }, wait);
   });
   monitors.add(monitor);
 }
@@ -1179,9 +1199,10 @@ const caption = (words) => send({ event: "showFeedback", caption: words.replace(
 
 /**
  * HubDeck draws a key for what is set on the key itself. What is set on its hold or double press,
- * or on a knob, is never drawn, so messages for those go to the dial.
+ * on a knob, or for an action run without a control, is never drawn, so messages for those go to
+ * the dial.
  */
-const unseen = (context) => context.includes(":") || /(^|\/)(knobs|faders|rollers)\./.test(context);
+const unseen = (context) => context.includes(":") || /(^|\/)(knobs|faders|rollers)\.|^run\./.test(context);
 
 /** Drops what was kept for a control that left. Another action may appear in the same place. */
 function forget(context) {

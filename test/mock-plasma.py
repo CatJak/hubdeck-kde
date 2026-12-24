@@ -37,6 +37,7 @@ Commands on stdin:
   profiles <name> <name>...    the profiles this PC has
   layout <index>               the keyboard layout changed elsewhere (0 = the first)
   activity <id>                the activity changed elsewhere
+  activities <count>           this many activities from now on: Act 1, Act 2, ...
   kwin <0|1>                   KWin quits / starts (takes the shortcuts and Night Light with it)
   copy <text>                  something was copied elsewhere; copybig: 140,000 letters
   klipper69                    the clipboard has shortcuts of its own, as from Plasma 6.9
@@ -599,6 +600,10 @@ async def main():
             case ["activity", id]:
                 state["activity"] = id
                 ifaces["activities"].CurrentActivityChanged(id)
+            case ["activities", count]:
+                state["activities"] = [[f"a-{i}", f"Act {i}"] for i in range(1, int(count) + 1)]
+                state["activity"] = "a-1"
+                ifaces["activities"].CurrentActivityChanged("a-1")
             case ["copy", *words]:
                 ifaces["klipper"].copied(" ".join(words))
             case ["copybig"]:

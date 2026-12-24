@@ -154,6 +154,10 @@ const keys = {
   "keys.51": ["restartshell", {}],
   "keys.52": ["desktops", { go: "2" }],
   "keys.3:hold": ["session", { do: "sleep" }],
+  "knobs.3": ["activities", {}],
+  "knobs.4": ["clipdial", {}],
+  "knobs.5": ["desktopdial", {}],
+  "knobs.6": ["shortcut", {}],
 };
 const toHubDeck = (m) => socket.send(JSON.stringify(m));
 /** The programs the plugin keeps running: { pid, args }. */
@@ -338,6 +342,17 @@ try {
     await title("keys.9", "Resume it\nin the tray", "pressed");
     await plasma("nightapplet 0");
     await title("keys.9", "Night Light\n4500 K", "resumed in the tray, with nothing of the key's left over");
+  });
+
+  await step("night light: suspended by the key and then in the applet too, a press takes back the key's part", async () => {
+    press("keys.9");
+    await title("keys.9", "Night Light\nsuspended", "suspended by the key");
+    await sleep(300);
+    await plasma("nightapplet 1");
+    press("keys.9");
+    await title("keys.9", "Resume it\nin the tray", "pressed");
+    await plasma("nightapplet 0");
+    await title("keys.9", "Night Light\n4500 K", "resumed in the tray");
   });
 
   // ---- Do Not Disturb ----
@@ -597,6 +612,16 @@ try {
     assert.equal(systemctl().length, before, "nothing run");
     await title("keys.51", null, "disarmed");
   });
+  await step("a key's settings changed while it waits for its second press: it no longer waits", async () => {
+    press("keys.51");
+    await title("keys.51", "Press again\nto sleep", "armed");
+    toHubDeck({ event: "willAppear", action: "session", context: "keys.51", settings: { do: "shutdown" } });
+    await title("keys.51", null, "set to something else", 1000);
+  });
+  await step("on a knob, which has no screen, messages show on the dial", async () => {
+    press("knobs.6");
+    await until(() => feedback.at(-1)?.caption === "Set a shortcut", "the dial to say so");
+  });
   await step("a message isn't taken away by the timer of the one before", async () => {
     press("keys.4");
     await title("keys.4", "Set a\nshortcut", "pressed");
@@ -652,6 +677,14 @@ try {
     await shows("h3/dial", "copied elsewhere", ">CLIPBOARD<", ">fresh from<", ">1 / 6<");
   });
 
+  await step("the dial actions on a knob name what a turn goes to", async () => {
+    turn("knobs.4", 1);
+    await until(() => feedback.at(-1)?.caption === "▨ 640x480 2/6" || /^\S.* 2\/6$/.test(feedback.at(-1)?.caption), () => `the entry; it says ${feedback.at(-1)?.caption}`);
+    await plasma("current 1");
+    await title("keys.5", "Main\n1/4", "at the first");
+    turn("knobs.5", 1);
+    await until(() => feedback.at(-1)?.caption === "Web 2/4", "the desktop");
+  });
   await step("clipboard dial: control characters and emoji give a picture HubDeck can draw", async () => {
     await plasma("copy \u001b[31mred\u001b[0m 🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬");
     await shows("h3/dial", "copied", ">[31mred[0m<", ">🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬<");
@@ -877,6 +910,39 @@ try {
     await plasma("current 1");
     for (let i = 12; i > 4; i--) await plasma(`remove ${i}`);
     await title("keys.5", "Main\n1/4", "as before");
+  });
+  await step("activities: single ticks of a knob all count while the bus is slow", async () => {
+    writeFileSync(`${systemctlLog}.slow`, "");
+    for (const gap of [35, 50, 65, 80, 95]) {
+      await plasma("activities 12");
+      await title("knobs.3", "Act 1\n1/12", "at the first");
+      await sleep(400);
+      await andCalls("activity a-10", async () => {
+        for (let i = 0; i < 9; i++) {
+          turn("knobs.3", 1);
+          await sleep(gap);
+        }
+      });
+      await sleep(300);
+      assert.equal(titles["knobs.3"], "Act 10\n10/12", `nine ticks, ${gap} ms apart`);
+    }
+    rmSync(`${systemctlLog}.slow`);
+  });
+  await step("activities: a tick counts from the last one when an answer from before it comes late", async () => {
+    writeFileSync(`${systemctlLog}.slow`, "late");
+    for (const wait of [130, 145, 160, 175, 190]) {
+      await plasma("activities 12");
+      await title("knobs.3", "Act 1\n1/12", "at the first");
+      await sleep(500);
+      turn("knobs.3", 1);
+      await sleep(20);
+      turn("knobs.3", 1);
+      await sleep(wait);
+      turn("knobs.3", 1);
+      await sleep(500);
+      assert.equal(titles["knobs.3"], "Act 4\n4/12", `the third tick after ${wait} ms`);
+    }
+    rmSync(`${systemctlLog}.slow`);
   });
   await step("layout: a change made elsewhere isn't undone by a re-read that began before it", async () => {
     writeFileSync(`${systemctlLog}.slow`, "");

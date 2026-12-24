@@ -9,6 +9,13 @@ for a in "$@"; do
 done
 case "$*" in *" monitor "*) exec /usr/bin/busctl "$@" ;; esac
 [ -e "$FAKE_SYSTEMCTL_LOG.slow" ] || exec /usr/bin/busctl "$@"
+if grep -qs late "$FAKE_SYSTEMCTL_LOG.slow"; then # a set takes a while to arrive, an answer to come back
+  case "$*" in *" SetCurrentActivity "*) sleep 0.04; exec /usr/bin/busctl "$@" ;; esac
+  /usr/bin/busctl "$@"
+  result=$?
+  sleep 0.09
+  exit $result
+fi
 sleep 0.03
 /usr/bin/busctl "$@"
 result=$?
