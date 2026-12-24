@@ -8,12 +8,12 @@
 // Talks to KWin, kglobalacceld, Plasma and its services over the D-Bus session bus, and to the
 // power-profiles service, UPower, NetworkManager and BlueZ on the system bus, with `busctl`; uses
 // `systemctl` and `loginctl` for the shell, sleep and the lock, `systemd-inhibit` to keep awake,
-// `rfkill` to unblock Bluetooth and `kioclient` to open an app. `dial.js` draws the dial. Needs
-// Node 22 or later; no packages. See README.md.
+// `rfkill` to unblock Bluetooth, `kioclient` to open an app and `setpriv` so that no monitor
+// outlives the plugin. `dial.js` draws the dial. Needs Node 22 or later; no packages. See README.md.
 
 "use strict";
 
-const { execFile, spawn } = require("node:child_process");
+const { execFile, spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -46,6 +46,34 @@ function run(program, args, timeout = 8000) {
       else resolve(stdout);
     });
   });
+}
+
+/** HubDeck stops a plugin with SIGKILL, so what must end with it is started through setpriv. */
+const tied = spawnSync("setpriv", ["--pdeathsig", "TERM", "true"]).status === 0;
+
+/**
+ * Starts a program that runs as long as the plugin and gives its output to `onLines`, whole lines
+ * at a time. When it ends, `onEnd(missing)` is told whether that is because it isn't installed.
+ */
+function watch(program, args, onLines, onEnd) {
+  const [command, ...rest] = [...(tied ? ["setpriv", "--pdeathsig", "TERM"] : []), program, ...args];
+  const child = spawn(command, rest, { stdio: ["ignore", "pipe", "pipe"] });
+  let unfinished = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    const lines = (unfinished + chunk).split("\n");
+    unfinished = lines.pop();
+    if (lines.length) onLines(lines);
+  });
+  child.stderr.on("data", (d) => logOnce(`${program} monitor: ${String(d).trim()}`));
+  let ended = false;
+  const end = (missing) => {
+    if (ended || quitting) return;
+    ended = true;
+    onEnd(missing);
+  };
+  child.on("error", (e) => end(e.code === "ENOENT"));
+  child.on("exit", (code) => end(code === 127)); // how setpriv says the program isn't there
+  return child;
 }
 
 // "--" ends busctl's options: a shortcut name may start with a dash
@@ -101,6 +129,13 @@ async function invoke(component, name) {
   return "done";
 }
 
+/** The same for a shortcut that moved between Plasma versions: the first component that has it. */
+async function invokeFirst(components, name) {
+  let result;
+  for (const component of components) if ((result = await invoke(component, name)) === "done") break;
+  return result;
+}
+
 // ---------- what we know about Plasma ----------
 
 /** Each is null while its service isn't there. */
@@ -127,31 +162,37 @@ const plasma = {
   bluetooth: null,
 };
 
-/** Wraps a loader so that signals arriving while it runs make it run once more, not pile up. */
+/**
+ * Wraps a loader so that signals arriving while it runs make it run once more, not pile up.
+ * Awaiting it gives what was read after the call.
+ */
 function coalesced(load) {
-  let busy = false;
+  let running = null;
   let again = false;
-  return async function reload() {
-    if (busy) return void (again = true);
-    busy = true;
-    try {
-      do {
-        again = false;
-        await load();
-      } while (again);
-    } finally {
-      busy = false;
-    }
-    renderAll();
+  return function reload() {
+    again = true;
+    running ??= (async () => {
+      try {
+        while (again) {
+          again = false;
+          await load();
+        }
+      } finally {
+        running = null;
+      }
+      renderAll();
+    })();
+    return running;
   };
 }
 
 const loadDesktops = coalesced(async () => {
+  const sent = sendDesktop.sent;
   try {
     const p = await props(DESKTOPS, "current", "desktops");
     // rows of (position, id, name)
     const list = [...p.desktops].sort((a, b) => a[0] - b[0]).map(([, id, name]) => ({ id, name }));
-    plasma.desktops = { list, current: p.current };
+    plasma.desktops = { list, current: sendDesktop.newer(sent) ? (plasma.desktops?.current ?? p.current) : p.current };
   } catch (e) {
     if (plasma.desktops) log(`virtual desktops not reachable: ${e.message}`);
     plasma.desktops = null;
@@ -178,11 +219,12 @@ const loadDnd = coalesced(async () => {
 });
 
 const loadLayouts = coalesced(async () => {
+  const sent = sendLayout.sent;
   try {
     const { service, path, iface } = LAYOUTS;
     const [[rows], [current]] = await Promise.all([call(service, path, iface, "getLayoutsList"), call(service, path, iface, "getLayout")]);
     // rows of (short name, display name, long name); the display name is blank unless one was set
-    plasma.layouts = { list: rows.map(([code, label, name]) => ({ code, label: label || code, name })), current };
+    plasma.layouts = { list: rows.map(([code, label, name]) => ({ code, label: label || code, name })), current: sendLayout.newer(sent) ? (plasma.layouts?.current ?? current) : current };
   } catch (e) {
     if (plasma.layouts) log(`keyboard layouts not reachable: ${e.message}`);
     plasma.layouts = null;
@@ -190,11 +232,12 @@ const loadLayouts = coalesced(async () => {
 });
 
 const loadActivities = coalesced(async () => {
+  const sent = sendActivity.sent;
   try {
     const { service, path, iface } = ACTIVITIES;
     const [[rows], [current]] = await Promise.all([call(service, path, iface, "ListActivitiesWithInformation"), call(service, path, iface, "CurrentActivity")]);
-    // rows of (id, name, description, icon, state)
-    plasma.activities = { list: rows.map(([id, name]) => ({ id, name })), current };
+    // rows of (id, name, description, icon, state), by name
+    plasma.activities = { list: rows.map(([id, name]) => ({ id, name })), current: sendActivity.newer(sent) ? (plasma.activities?.current ?? current) : current };
   } catch (e) {
     if (plasma.activities) log(`activities not reachable: ${e.message}`);
     plasma.activities = null;
@@ -202,10 +245,11 @@ const loadActivities = coalesced(async () => {
 });
 
 const loadPower = coalesced(async () => {
+  const sent = sendProfile.sent;
   try {
     const p = await props(POWER, "ActiveProfile", "Profiles");
     // each profile is a dictionary; its name is under "Profile"
-    plasma.power = { list: p.Profiles.map((x) => x.Profile?.data).filter(Boolean), active: p.ActiveProfile };
+    plasma.power = { list: p.Profiles.map((x) => x.Profile?.data).filter(Boolean), active: sendProfile.newer(sent) ? (plasma.power?.active ?? p.ActiveProfile) : p.ActiveProfile };
   } catch (e) {
     if (plasma.power) log(`power profiles not reachable: ${e.message}`);
     plasma.power = null;
@@ -213,6 +257,8 @@ const loadPower = coalesced(async () => {
 });
 
 const loadClipboard = coalesced(async () => {
+  if (!used.has("clipdial")) return; // nobody else needs what was copied
+  const before = JSON.stringify(plasma.clipboard?.list);
   try {
     const [list] = await call(KLIPPER.service, KLIPPER.path, KLIPPER.iface, "getClipboardHistoryMenu");
     plasma.clipboard = { list };
@@ -220,7 +266,8 @@ const loadClipboard = coalesced(async () => {
     if (plasma.clipboard) log(`clipboard not reachable: ${e.message}`);
     plasma.clipboard = null;
   }
-  clipAt.clear(); // the history moved under every dial: back to the newest
+  // the history moved under every dial: back to the newest
+  if (JSON.stringify(plasma.clipboard?.list) !== before) clipAt.clear();
 });
 
 const loadBattery = coalesced(async () => {
@@ -272,7 +319,7 @@ const SYSTEM = {
 };
 
 const loadAll = () =>
-  Promise.all([loadDesktops(), loadNight(), loadDnd(), loadLayouts(), loadActivities(), loadClipboard(), ...Object.values(SYSTEM).map((s) => s.used && s.load())]);
+  Promise.all([loadDesktops(), loadNight(), loadDnd(), loadLayouts(), loadActivities(), loadClipboard(), ...Object.entries(SYSTEM).map(([action, s]) => used.has(action) && s.load())]);
 
 /** What is watched on the session bus, and how each is read again. */
 const WATCHED = [
@@ -286,19 +333,23 @@ const WATCHED = [
 
 /**
  * Wraps a setter so that values arriving while it runs don't queue up: only the newest is sent.
- * Turns come faster than busctl answers.
+ * Turns come faster than busctl answers. `sent` counts the values; a loader that began before
+ * the newest one read an old state, which `newer` tells.
  */
 function newestOnly(apply, after) {
   let wanted = null;
   const set = async (value) => {
     wanted = value;
+    set.sent++;
     if (set.busy) return;
     set.busy = true;
     try {
       while (wanted !== null) {
         const next = wanted;
         wanted = null;
-        await apply(next);
+        await apply(next).catch((e) => {
+          if (wanted === null) throw e; // a refused value doesn't hold up the one after it
+        });
       }
     } finally {
       set.busy = false;
@@ -306,38 +357,23 @@ function newestOnly(apply, after) {
     }
   };
   set.busy = false;
+  set.sent = 0;
+  set.newer = (sent) => set.busy || set.sent !== sent;
   return set;
 }
 
 // ---------- events from Plasma ----------
 
-let monitor = null;
+/** The monitors running, to end them with the plugin. */
+const monitors = new Set();
 
-function startMonitor() {
-  // by object and interface, not by sender: these keep matching when KWin or Plasma restarts
-  const matches = [
-    `type='signal',path='${DESKTOPS.path}',interface='${DESKTOPS.iface}'`,
-    `type='signal',path='${NIGHT.path}',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'`,
-    `type='signal',path='${NOTES.path}',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'`,
-    `type='signal',path='${LAYOUTS.path}',interface='${LAYOUTS.iface}'`,
-    `type='signal',path='${ACTIVITIES.path}',interface='${ACTIVITIES.iface}'`,
-    `type='signal',path='${KLIPPER.path}',interface='${KLIPPER.iface}',member='clipboardHistoryUpdated'`,
-    // for the notification count: each notification on its way in, the server's answer (which
-    // carries the new one's number), and each one closed
-    `type='method_call',path='${NOTES.path}',interface='${NOTES.iface}',member='Notify'`,
-    `type='method_return',sender='${NOTES.service}'`,
-    `type='signal',path='${NOTES.path}',interface='${NOTES.iface}',member='NotificationClosed'`,
-    // KWin or Plasma started, quit or restarted
-    ...WATCHED.map(([{ service }]) => `type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='${service}'`),
-  ];
-  monitor = spawn("busctl", ["--user", "--json=short", "monitor", ...matches.map((m) => `--match=${m}`)], { stdio: ["ignore", "pipe", "pipe"] });
-  let buffer = "";
-  monitor.stdout.on("data", (chunk) => {
-    buffer += chunk;
-    let nl;
-    while ((nl = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, nl).trim();
-      buffer = buffer.slice(nl + 1);
+/**
+ * Listens on the session bus with `busctl monitor`. When it ends it is started again, and
+ * `missed` reads again what may have changed meanwhile.
+ */
+function startMonitor(matches, missed) {
+  const onLines = (lines) => {
+    for (const line of lines) {
       if (!line.startsWith("{")) continue;
       try {
         onBusMessage(JSON.parse(line));
@@ -345,19 +381,47 @@ function startMonitor() {
         log(`bus message: ${e.message}`);
       }
     }
+  };
+  const monitor = watch("busctl", ["--user", "--json=short", "monitor", ...matches.map((m) => `--match=${m}`)], onLines, (missing) => {
+    monitors.delete(monitor);
+    if (missing) return logOnce("busctl isn't installed; it is part of systemd, and nothing here works without it");
+    setTimeout(() => {
+      startMonitor(matches, missed);
+      setTimeout(missed, 500); // once it listens
+    }, 3000);
   });
-  monitor.stderr.on("data", (d) => log(`busctl monitor: ${String(d).trim()}`));
-  monitor.on("error", (e) => log(`cannot run busctl: ${e.message}`));
-  monitor.on("exit", () => {
-    monitor = null;
-    if (!quitting) setTimeout(startMonitor, 3000);
-  });
+  monitors.add(monitor);
 }
+
+// by object and interface, not by sender: these keep matching when KWin or Plasma restarts
+const STATE_SIGNALS = [
+  `type='signal',path='${DESKTOPS.path}',interface='${DESKTOPS.iface}'`,
+  `type='signal',path='${NIGHT.path}',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'`,
+  `type='signal',path='${NOTES.path}',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'`,
+  `type='signal',path='${LAYOUTS.path}',interface='${LAYOUTS.iface}'`,
+  `type='signal',path='${ACTIVITIES.path}',interface='${ACTIVITIES.iface}'`,
+  `type='signal',path='${KLIPPER.path}',interface='${KLIPPER.iface}',member='clipboardHistoryUpdated'`,
+  // KWin or Plasma started, quit or restarted. By path: with the sender org.freedesktop.DBus in
+  // the match, dbus-broker (Fedora's bus) never passes this on to a monitor
+  ...WATCHED.map(([{ service }]) => `type='signal',path='/org/freedesktop/DBus',member='NameOwnerChanged',arg0='${service}'`),
+];
+
+/**
+ * For the notification count: each notification on its way in, the server's answer (the new
+ * one's number, or an error), and each one closed. This carries every notification's text, and
+ * all the Plasma shell's answers, so it runs only once a control needs it.
+ */
+const NOTE_MESSAGES = [
+  `type='method_call',path='${NOTES.path}',interface='${NOTES.iface}',member='Notify'`,
+  `type='method_return',sender='${NOTES.service}'`,
+  `type='error',sender='${NOTES.service}'`,
+  `type='signal',path='${NOTES.path}',interface='${NOTES.iface}',member='NotificationClosed'`,
+];
 
 function onBusMessage(m) {
   const data = m.payload?.data ?? [];
   if (m.type === "method_call") return void (m.member === "Notify" && m.path === NOTES.path && noteSent(m, data));
-  if (m.type === "method_return") return noteAnswered(m, data);
+  if (m.type === "method_return" || m.type === "error") return noteAnswered(m, data);
   if (m.type !== "signal") return;
   if (m.member === "NameOwnerChanged") {
     for (const [{ service }, load] of WATCHED) if (data[0] === service) load();
@@ -427,7 +491,7 @@ async function desktopTurn(context, settings, ticks, action) {
   const at = Math.max(0, d.list.findIndex((x) => x.id === d.current));
   const to = Math.min(d.list.length - 1, Math.max(0, at + ticks));
   // the Desktop dial shows the desktop itself
-  if (action !== "desktopdial") send({ event: "showFeedback", value: (to + 1) / d.list.length, caption: d.list[to].name });
+  if (action !== "desktopdial") caption(`${d.list[to].name} ${to + 1}/${d.list.length}`);
   if (to !== at) await goTo(d.list[to].id);
 }
 
@@ -465,7 +529,7 @@ async function layoutTurn(context, settings, ticks) {
   const l = plasma.layouts;
   if (!l?.list.length) return;
   const to = Math.min(l.list.length - 1, Math.max(0, l.current + ticks));
-  send({ event: "showFeedback", value: (to + 1) / l.list.length, caption: l.list[to].name });
+  caption(l.list[to].name);
   if (to !== l.current) await setLayout(to);
 }
 
@@ -501,7 +565,7 @@ async function activityTurn(context, settings, ticks) {
   if (!a?.list.length) return;
   const at = Math.max(0, a.list.findIndex((x) => x.id === a.current));
   const to = Math.min(a.list.length - 1, Math.max(0, at + ticks));
-  send({ event: "showFeedback", value: (to + 1) / a.list.length, caption: a.list[to].name });
+  caption(`${a.list[to].name} ${to + 1}/${a.list.length}`);
   if (to !== at) await setActivity(a.list[to].id);
 }
 
@@ -569,6 +633,37 @@ async function presetPress(context, action, settings) {
   notice(context, "Shortcut\nmissing");
 }
 
+// ---------- Night Light ----------
+
+/** Settles when the presses so far are done: one press looks at what the one before it did. */
+let nightPresses = Promise.resolve();
+
+function nightPress(context) {
+  const done = nightPresses.then(() => toggleNight(context));
+  nightPresses = done.catch(() => {});
+  return done;
+}
+
+async function toggleNight(context) {
+  await loadNight(); // what it is now, in case a change went unannounced
+  const n = plasma.night;
+  if (!n) return notice(context, "Night Light\nunavailable");
+  if (!n.enabled) return notice(context, "Turn it on\nin Settings");
+  // suspends or resumes it; KWin has no shortcut that switches it off
+  const toggle = () => invoke("kwin", "Toggle Night Color");
+  if ((await toggle()) !== "done") return notice(context, "Shortcut\nmissing");
+  if (!n.inhibited) return void setTimeout(loadNight, 500); // in case the change goes unannounced
+  for (let i = 0; i < 5 && plasma.night?.inhibited; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    await loadNight();
+  }
+  if (!plasma.night?.inhibited) return;
+  // Plasma's applet or a program suspended it, and only they can resume it: the press added a
+  // second suspension, which would have kept it off after theirs ended
+  await toggle();
+  notice(context, "Resume it\nin the tray");
+}
+
 // ---------- KRunner, the clipboard, the session ----------
 
 async function krunnerPress(context, settings) {
@@ -577,21 +672,25 @@ async function krunnerPress(context, settings) {
   else await call("org.kde.krunner", "/App", "org.kde.krunner.App", "toggleDisplay");
 }
 
+// up to Plasma 6.8 the clipboard's shortcuts belong to the shell; from 6.9 they are its own, and
+// the shell may still list the old ones
+const KLIPPER_SHORTCUTS = ["org.kde.klipper", "plasmashell"];
+
 async function clipboardPress(context, settings) {
-  const klipper = [KLIPPER.service, KLIPPER.path, KLIPPER.iface];
   switch (settings?.do ?? "history") {
     case "copy": {
       const textToCopy = String(settings?.text ?? "");
       if (!textToCopy) return notice(context, "Set a text\nto copy");
-      await call(...klipper, "setClipboardContents", "s", textToCopy);
+      await call(KLIPPER.service, KLIPPER.path, KLIPPER.iface, "setClipboardContents", "s", textToCopy);
       return notice(context, "Copied");
     }
     case "clear":
-      await call(...klipper, "clearClipboardHistory");
-      return notice(context, "Cleared");
+      // Plasma asks first and keeps the starred entries; the D-Bus call clearClipboardHistory does neither
+      if ((await invokeFirst(KLIPPER_SHORTCUTS, "clear-history")) !== "done") notice(context, "Shortcut\nmissing");
+      return;
     default:
       // the clipboard's own pop-up, as Meta+V shows it
-      if ((await invoke("org.kde.klipper", "show-on-mouse-pos")) !== "done") notice(context, "Shortcut\nmissing");
+      if ((await invokeFirst(KLIPPER_SHORTCUTS, "show-on-mouse-pos")) !== "done") notice(context, "Shortcut\nmissing");
   }
 }
 
@@ -644,8 +743,8 @@ function renderDial(context) {
 
 function dialOverlay(context, words, ms = 2000) {
   dialOverlays.set(context, { uri: draw.notice(words), until: Date.now() + ms });
-  renderDial(context);
-  setTimeout(() => renderDial(context), ms + 50);
+  render(context);
+  setTimeout(() => render(context), ms + 50);
 }
 
 async function dialPress(context, settings) {
@@ -708,37 +807,40 @@ async function clipPress(context) {
  * service starting and stopping; whatever it prints, the state is read again.
  */
 function startSystemMonitor(action) {
-  const system = SYSTEM[action];
-  const { service, path } = system.target;
-  system.monitor = spawn("gdbus", ["monitor", "--system", "--dest", service, ...(path ? ["--object-path", path] : [])], { stdio: ["ignore", "pipe", "pipe"] });
-  let missing = false;
-  system.monitor.stdout.on("data", (d) => {
-    const lines = String(d).split("\n").filter((l) => l.trim());
-    if (!system.skip || lines.some((l) => !system.skip.test(l))) system.load();
+  const { target, load, skip } = SYSTEM[action];
+  const onLines = (lines) => {
+    if (lines.some((l) => l.trim() && !(skip?.test(l) && !l.includes(target.iface)))) load();
+  };
+  const monitor = watch("gdbus", ["monitor", "--system", "--dest", target.service, ...(target.path ? ["--object-path", target.path] : [])], onLines, (missing) => {
+    monitors.delete(monitor);
+    if (missing) return logOnce("gdbus isn't installed: a change made elsewhere to the power profile, battery, Wi-Fi or Bluetooth shows within a minute, not at once");
+    setTimeout(() => {
+      startSystemMonitor(action);
+      setTimeout(load, 500);
+    }, 3000);
   });
-  system.monitor.stderr.on("data", (d) => logOnce(`gdbus monitor: ${String(d).trim()}`));
-  system.monitor.on("error", (e) => {
-    missing = e.code === "ENOENT";
-    logOnce(`cannot run gdbus (${e.message}): a change made elsewhere to the power profile, battery, Wi-Fi or Bluetooth shows within a minute, not at once`);
-  });
-  system.monitor.on("exit", () => {
-    if (!quitting && !missing) setTimeout(() => startSystemMonitor(action), 3000);
-  });
+  monitors.add(monitor);
 }
 
+/** The actions that have had a control since the plugin started. */
+const used = new Set();
+
 /** Called for every control that appears or is used; starts what its action needs, once. */
-function useSystem(action) {
-  const system = SYSTEM[action];
-  if (!system || system.used) return;
-  system.used = true;
-  startSystemMonitor(action);
-  system.load();
+function use(action) {
+  if (used.has(action)) return;
+  used.add(action);
+  if (SYSTEM[action]) {
+    startSystemMonitor(action);
+    SYSTEM[action].load();
+  }
+  if (action === "clipdial") loadClipboard();
+  if (action === "notifications") startMonitor(NOTE_MESSAGES, () => {});
 }
 
 // ---------- battery, Wi-Fi, Bluetooth ----------
 
 // UPower's State
-const BATTERY_STATES = { 1: "charging", 2: "on battery", 3: "empty", 4: "full", 5: "not charging", 6: "on battery" };
+const BATTERY_STATES = { 1: "charging", 2: "unplugged", 3: "empty", 4: "full", 5: "plugged in", 6: "unplugged" };
 
 // afterwards the switch is read again: NetworkManager may have refused
 const sendWifi = newestOnly((on) => setProp(NETWORK, "WirelessEnabled", "b", on), loadWifi);
@@ -783,15 +885,17 @@ async function bluetoothPress(context) {
 let awake = null;
 
 /**
- * logind drops a block on idle and sleep when the program that took it goes away, so one stays
- * running for as long as the key is on. What it runs is `tail`, waiting for this plugin to end:
+ * Blocks idle only: Plasma then neither sleeps, turns the screen off nor locks by itself. A block
+ * on sleep would, from systemd 257, also stop you from sleeping the PC by hand.
+ * logind drops a block when the program that took it goes away, so one stays running for as long
+ * as the key is on. What it runs is `tail`, waiting for this plugin to end:
  * if the plugin is killed, the block goes with it.
  */
 function keepAwake(context) {
   if (awake) return stopAwake();
   const child = spawn(
     "systemd-inhibit",
-    ["--what=idle:sleep", "--who=HubDeck", "--why=Keep awake key", "--mode=block", "tail", `--pid=${process.pid}`, "-f", "/dev/null"],
+    ["--what=idle", "--who=HubDeck", "--why=Keep awake key", "--mode=block", "tail", `--pid=${process.pid}`, "-f", "/dev/null"],
     // its own process group, so that stopping it stops `tail` too
     { stdio: ["ignore", "ignore", "pipe"], detached: true },
   );
@@ -801,7 +905,7 @@ function keepAwake(context) {
   child.on("error", (e) => {
     if (awake === child) awake = null;
     logOnce(`keep awake: cannot run systemd-inhibit (${e.message})`);
-    notice(context, e.code === "ENOENT" ? "systemd-inhibit\nmissing" : "Didn't\nwork");
+    notice(context, "Didn't\nwork");
   });
   child.on("exit", () => {
     if (awake !== child) return; // stopped by a press
@@ -914,7 +1018,7 @@ async function appPress(context, settings) {
   }
   notice(context, "Opening…");
   const failed = await openApp(app.file);
-  if (!failed) return;
+  if (!failed || controls.get(context)?.action !== "app") return; // by now it may be another action's key
   if (failed.missing) {
     logOnce("open app: kioclient isn't installed; it comes with KDE's kde-cli-tools");
     return notice(context, "kioclient\nmissing");
@@ -944,18 +1048,26 @@ const displayPress = () => call("org.kde.kscreen.osdService", "/org/kde/kscreen/
 // One whose pop-up only timed out stays in Plasma's history, so it stays counted. A press
 // starts the count again.
 
-/** The notifications counted: their numbers, or "sender cookie" until the server has answered. */
+/** The numbers of the notifications counted. */
 const notes = new Set();
+/** "sender cookie" of each Notify call the server hasn't answered yet. */
+const asked = new Set();
 
-function noteSent(m, [, replaces]) {
-  // one that replaces another keeps the other's number
-  notes.add(replaces > 0 ? replaces : `${m.sender} ${m.cookie}`);
-  renderAll();
+function noteSent(m, data) {
+  // Plasma doesn't keep low-urgency ones in its history
+  if (data[6]?.urgency?.data === 0) return;
+  // without an answer (D-Bus's flag 1: none wanted) there is no number to tell when it is dismissed
+  if (!(m.flags & 1)) asked.add(`${m.sender} ${m.cookie}`);
 }
 
-/** The server's answer to a Notify carries the new notification's number. */
+/**
+ * The server's answer carries the notification's number; one that replaces another keeps the
+ * other's. An error means it was refused, as Plasma does with the same one twice within a second.
+ */
 function noteAnswered(m, [id]) {
-  if (notes.delete(`${m.destination} ${m.reply_cookie}`) && Number.isInteger(id)) notes.add(id);
+  if (!asked.delete(`${m.destination} ${m.reply_cookie}`) || m.type === "error") return;
+  notes.add(id);
+  renderAll();
 }
 
 function noteClosed(id, reason) {
@@ -964,6 +1076,7 @@ function noteClosed(id, reason) {
 
 function noteReset() {
   notes.clear();
+  asked.clear();
   renderAll();
 }
 
@@ -987,7 +1100,7 @@ async function powerPress(context, settings) {
   if (!p?.list.length) return notice(context, "Power profiles\nunavailable");
   const chosen = String(settings?.press ?? "next");
   if (chosen === "next") return setProfile(p.list[(p.list.indexOf(p.active) + 1) % p.list.length]);
-  if (!p.list.includes(chosen)) return notice(context, `No ${profileName(chosen)}\non this PC`);
+  if (!p.list.includes(chosen)) return notice(context, "Not on\nthis PC");
   if (chosen !== p.active) await setProfile(chosen);
 }
 
@@ -997,7 +1110,7 @@ async function powerTurn(context, settings, ticks) {
   if (!p?.list.length) return;
   const at = Math.max(0, p.list.indexOf(p.active));
   const to = Math.min(p.list.length - 1, Math.max(0, at + ticks));
-  send({ event: "showFeedback", value: (to + 1) / p.list.length, caption: profileName(p.list[to]) });
+  caption(profileName(p.list[to]));
   if (to !== at) await setProfile(p.list[to]);
 }
 
@@ -1010,13 +1123,20 @@ const armed = new Map();
 
 /** False on a first press, which arms the key ("Press again to ..."); true on the second. */
 function confirmed(context, what) {
-  if (!armed.has(context)) {
+  if (armed.get(context)?.what !== what) {
+    clearTimeout(armed.get(context)?.timer);
     const timer = setTimeout(() => {
       armed.delete(context);
       render(context);
     }, ARMED_FOR);
     armed.set(context, { what, timer });
     render(context);
+    if (unseen(context)) {
+      // the dial shows words for 1.5 seconds, half as long as the key waits
+      const say = () => armed.get(context)?.timer === timer && caption(`Press again ${what}`);
+      say();
+      setTimeout(say, ARMED_FOR / 2);
+    }
     return false;
   }
   clearTimeout(armed.get(context).timer);
@@ -1050,7 +1170,22 @@ const shown = new Map();
 /** context -> { text, until } a short message on the key */
 const notices = new Map();
 
-const short = (s, n = 22) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+const short = (s, n = 22) => ([...s].length > n ? [...s].slice(0, n - 1).join("") + "…" : s);
+
+/** Shows words on the dial for a moment, whatever is on it. */
+const caption = (words) => send({ event: "showFeedback", caption: words.replace("\n", " ") });
+
+/**
+ * HubDeck draws a key for what is set on the key itself. What is set on its hold or double press,
+ * or on a knob, is never drawn, so messages for those go to the dial.
+ */
+const unseen = (context) => context.includes(":") || /(^|\/)(knobs|faders|rollers)\./.test(context);
+
+/** Drops what was kept for a control that left. Another action may appear in the same place. */
+function forget(context) {
+  clearTimeout(armed.get(context)?.timer);
+  for (const kept of [armed, notices, dialOverlays, clipAt, shown, dialShown]) kept.delete(context);
+}
 
 function look(context, { action, settings }) {
   const note = notices.get(context);
@@ -1144,9 +1279,14 @@ function renderAll() {
 }
 
 function notice(context, text, ms = 2500) {
-  notices.set(context, { text, until: Date.now() + ms });
+  if (unseen(context)) return caption(text);
+  const action = controls.get(context)?.action;
+  if (action === "desktopdial" || action === "clipdial") return dialOverlay(context, text.replace("\n", " "));
+  const note = { text, until: Date.now() + ms };
+  notices.set(context, note);
   render(context);
   setTimeout(() => {
+    if (notices.get(context) !== note) return; // a newer one took its place
     notices.delete(context);
     render(context);
   }, ms + 50);
@@ -1167,16 +1307,8 @@ async function press(context, { action, settings }) {
       }
       case "desktops":
         return await desktopPress(context, settings);
-      case "nightlight": {
-        await loadNight(); // what it is now, in case a change went unannounced
-        const n = plasma.night;
-        if (!n) return notice(context, "Night Light\nunavailable");
-        if (!n.enabled) return notice(context, "Turn it on in\nSystem Settings");
-        // suspends or resumes it; KWin has no shortcut that switches it off
-        if ((await invoke("kwin", "Toggle Night Color")) !== "done") return notice(context, "Shortcut\nmissing");
-        setTimeout(loadNight, 500); // in case the change goes unannounced
-        return;
-      }
+      case "nightlight":
+        return await nightPress(context);
       case "dnd": {
         const result = await invoke("plasmashell", "toggle do not disturb");
         if (result !== "done") {
@@ -1226,7 +1358,7 @@ async function press(context, { action, settings }) {
     }
   } catch (e) {
     log(`${action}: ${e.message}`);
-    notice(context, "Didn't\nwork");
+    if (controls.get(context)?.action === action) notice(context, "Didn't\nwork");
   }
 }
 
@@ -1254,7 +1386,7 @@ function logOnce(message) {
 
 ws.onopen = () => {
   send({ event: "register", plugin: pluginId, token });
-  startMonitor();
+  startMonitor(STATE_SIGNALS, loadAll);
   loadAll();
   setInterval(loadAll, 60_000); // in case a change went unannounced
 };
@@ -1262,29 +1394,27 @@ ws.onopen = () => {
 ws.onmessage = ({ data }) => {
   const m = JSON.parse(data);
   switch (m.event) {
-    case "willAppear":
-      useSystem(m.action);
+    case "willAppear": // also when its settings were changed
+      forget(m.context);
+      use(m.action);
       controls.set(m.context, { action: m.action, settings: m.settings ?? {} });
-      shown.delete(m.context);
-      dialShown.delete(m.context);
       render(m.context);
       break;
     case "willDisappear":
       controls.delete(m.context);
-      shown.delete(m.context);
-      dialShown.delete(m.context);
+      forget(m.context);
       break;
     case "keyDown": {
       const control = { action: m.action, settings: m.settings ?? {} };
       controls.set(m.context, control);
-      useSystem(m.action);
+      use(m.action);
       press(m.context, control);
       break;
     }
     case "dialRotate": {
       const control = { action: m.action, settings: m.settings ?? {} };
       controls.set(m.context, control);
-      useSystem(m.action);
+      use(m.action);
       const turned = { desktops: desktopTurn, desktopdial: desktopTurn, layout: layoutTurn, activities: activityTurn, power: powerTurn, clipdial: clipTurn }[m.action];
       turned?.(m.context, control.settings, m.ticks, m.action).catch((e) => log(`${m.action}: ${e.message}`));
       break;
@@ -1298,8 +1428,7 @@ ws.onmessage = ({ data }) => {
 // HubDeck closed the connection: quit, it starts the plugin again next time
 ws.onclose = () => {
   quitting = true;
-  monitor?.kill();
-  for (const system of Object.values(SYSTEM)) system.monitor?.kill();
+  for (const monitor of monitors) monitor.kill();
   stopAwake();
   process.exit(0);
 };

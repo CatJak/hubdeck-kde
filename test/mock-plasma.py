@@ -19,7 +19,9 @@ On the bus it is started on (a private one, from dbus-run-session) it serves:
 Like the real ones: invokeShortcut does nothing and returns no error for an unknown name;
 "Toggle Night Color" suspends or resumes Night Light and does nothing while it is disabled;
 "toggle do not disturb" flips Inhibited; setting `current` to an unknown desktop id is ignored;
-setClipboardContents ignores an empty text; a Bluetooth adapter can't be powered while the radio
+Night Light stays suspended while Plasma's applet or the shortcut suspends it, each on its own;
+setClipboardContents ignores an empty text; the clipboard's shortcuts are plasmashell's, as up to
+Plasma 6.8, until "klipper69"; a notification like the last one within a second is refused; a Bluetooth adapter can't be powered while the radio
 is blocked (the file $FAKE_SYSTEMCTL_LOG.btblocked exists; test/bin/rfkill removes it); the window
 runner lists every window for an empty search, then the other desktops and the windows once
 more; getWindowInfo gives nothing for a window that isn't there.
@@ -28,16 +30,20 @@ Commands on stdin:
   current <position>           switch desktop, as if from the pager (1 = the first)
   add <name>                   remove <position>            rename <position> <name>
   night <enabled 0|1> <inhibited 0|1> <running 0|1> <temperature>
+  nightapplet <0|1>            Plasma's applet suspends Night Light / lets it go
+  refuse <id>                  switching to this desktop gives an error from now on
   dnd <0|1>                    applet <0|1> (the Notifications applet, which owns the DND shortcut)
   profile <name>               the power profile changed elsewhere
   profiles <name> <name>...    the profiles this PC has
   layout <index>               the keyboard layout changed elsewhere (0 = the first)
   activity <id>                the activity changed elsewhere
   kwin <0|1>                   KWin quits / starts (takes the shortcuts and Night Light with it)
-  copy <text>                  something was copied elsewhere
+  copy <text>                  something was copied elsewhere; copybig: 140,000 letters
+  klipper69                    the clipboard has shortcuts of its own, as from Plasma 6.9
   battery <percent> <state> <present 0|1>
   wifi <0|1>                   wifihw <0|1> (the hardware switch)
-  bt <0|1>                     Bluetooth powered elsewhere; btblock: Plasma's switch turned it off
+  bt <0|1>                     Bluetooth powered elsewhere; btblock: Plasma's switch turned it off;
+                               btgone: the adapter was unplugged
   closenote <id> <reason>      a notification closed (1 timed out, 2 dismissed, 3 taken back)
   window <id> <app> <class> [skip]   a window opened: its id in braces, its desktop file's name
                                (- for none), its class; skip: the task bar leaves it out
@@ -45,10 +51,12 @@ Logs what the plugin does as "CALL <what> <args>" on stdout.
 Needs: pip install dbus-next
 """
 import asyncio
+import logging
 import os
 import sys
+import time
 
-from dbus_next import DBusError, Variant
+from dbus_next import DBusError, Message, MessageType, Variant
 from dbus_next.aio import MessageBus
 from dbus_next.service import ServiceInterface, dbus_property, method, signal, PropertyAccess
 
@@ -59,8 +67,12 @@ def log(*a):
 
 state = {
     "desktops": [["id-1", "Main"], ["id-2", "Web"], ["id-3", "Chat"], ["id-4", "Music"]],
+    "made": 4,
     "current": "id-1",
     "night": {"enabled": True, "inhibited": False, "running": True, "temperature": 4500},
+    "suspended": {"shortcut": False, "applet": False},
+    "refused": None,
+    "last": (None, 0),
     "dnd": False,
     "applet": True,
     "profile": "balanced",
@@ -80,6 +92,17 @@ state = {
 BT_BLOCKED = os.environ.get("FAKE_SYSTEMCTL_LOG", "/nonexistent") + ".btblocked"
 
 ifaces = {}
+# a refusal is meant, not a problem to print
+logging.getLogger().addFilter(lambda record: "DBusError: " not in record.getMessage())
+
+
+def suspend_night(who, on):
+    """KWin counts who suspends Night Light; it is suspended while anyone does."""
+    state["suspended"][who] = on
+    night, now = state["night"], any(state["suspended"].values())
+    if night["inhibited"] != now:
+        night["inhibited"], night["running"] = now, night["enabled"] and not now
+        ifaces["night"].changed("inhibited", "running")
 
 
 class Component(ServiceInterface):
@@ -99,10 +122,7 @@ class Component(ServiceInterface):
         if name not in self.names():
             return  # like the real one: silently nothing
         if name == "Toggle Night Color" and state["night"]["enabled"]:
-            night = state["night"]
-            night["inhibited"] = not night["inhibited"]
-            night["running"] = not night["inhibited"]
-            ifaces["night"].changed("inhibited", "running")
+            suspend_night("shortcut", not state["suspended"]["shortcut"])
         if name == "toggle do not disturb":
             state["dnd"] = not state["dnd"]
             ifaces["notes"].emit_properties_changed({"Inhibited": state["dnd"]})
@@ -122,6 +142,8 @@ class Desktops(ServiceInterface):
     @current.setter
     def current(self, value: "s"):
         log("current", value)
+        if value == state["refused"]:
+            raise DBusError("org.freedesktop.DBus.Error.Failed", "Refused")
         if value in [d[0] for d in state["desktops"]] and value != state["current"]:
             state["current"] = value
             self.currentChanged(value)
@@ -190,6 +212,10 @@ class NotificationServer(ServiceInterface):
 
     @method()
     def Notify(self, app: "s", replaces: "u", icon: "s", summary: "s", body: "s", actions: "as", hints: "a{sv}", timeout: "i") -> "u":
+        now, (last, at) = time.monotonic(), state["last"]
+        if last == (app, summary, body) and now - at < 1:
+            raise DBusError("org.freedesktop.Notifications.Error.ExcessNotificationGeneration", "Created too many similar notifications in quick succession")
+        state["last"] = ((app, summary, body), now)
         if replaces:
             return replaces
         state["note"] += 1
@@ -352,6 +378,7 @@ class Klipper(ServiceInterface):
 
     @method()
     def getClipboardHistoryMenu(self) -> "as":
+        log("clipboard read")
         return state["clips"]
 
     @method()
@@ -363,8 +390,8 @@ class Klipper(ServiceInterface):
         pass
 
     @method()
-    def clearClipboardHistory(self):
-        log("clearhistory")
+    def clearClipboardHistory(self):  # the starred entries too, and without asking
+        log("clearClipboardHistory")
 
 
 class LogoutPrompt(ServiceInterface):
@@ -487,8 +514,7 @@ async def main():
     kwin.export("/WindowsRunner", WindowsRunner())
     kwin.export("/KWin", KWinMain())
     kwin.export("/component/kwin", Component("kwin", lambda: ["Toggle Night Color", "Overview", "Grid View", "Window Close", "Window Quick Tile Left", "Expose", "Walk Through Windows", "Kill Window", "InvertWindow"]))
-    kwin.export("/component/plasmashell", Component("plasmashell", lambda: ["show dashboard"] + (["toggle do not disturb"] if state["applet"] else [])))
-    kwin.export("/component/org_kde_klipper", Component("org.kde.klipper", lambda: ["show-on-mouse-pos", "cycleNextAction"]))
+    kwin.export("/component/plasmashell", Component("plasmashell", lambda: ["show dashboard", "show-on-mouse-pos", "clear-history"] + (["toggle do not disturb"] if state["applet"] else [])))
     kwin.export("/component/org_kde_spectacle_desktop", Component("org.kde.spectacle.desktop", lambda: ["_launch", "RectangularRegionScreenShot", "FullScreenScreenShot", "OpenWithoutScreenshot"]))
     for name in KWIN_NAMES:
         await kwin.request_name(name)
@@ -533,7 +559,8 @@ async def main():
                 state["current"] = state["desktops"][int(pos) - 1][0]
                 desktops.currentChanged(state["current"])
             case ["add", *words]:
-                new = [f"id-new{len(state['desktops']) + 1}", " ".join(words)]
+                state["made"] += 1
+                new = [f"id-new{state['made']}", " ".join(words)]
                 state["desktops"].append(new)
                 desktops.desktopCreated(new[0], desktops.rows()[-1])
                 desktops.countChanged(len(state["desktops"]))
@@ -549,7 +576,12 @@ async def main():
                 desktops.desktopDataChanged(state["desktops"][int(pos) - 1][0], desktops.rows()[int(pos) - 1])
             case ["night", enabled, inhibited, running, temperature]:
                 state["night"] = {"enabled": enabled == "1", "inhibited": inhibited == "1", "running": running == "1", "temperature": int(temperature)}
+                state["suspended"] = {"shortcut": inhibited == "1", "applet": False}
                 ifaces["night"].changed("enabled", "inhibited", "running", "currentTemperature")
+            case ["nightapplet", on]:
+                suspend_night("applet", on == "1")
+            case ["refuse", id]:
+                state["refused"] = id
             case ["dnd", on]:
                 state["dnd"] = on == "1"
                 ifaces["notes"].emit_properties_changed({"Inhibited": state["dnd"]})
@@ -569,6 +601,10 @@ async def main():
                 ifaces["activities"].CurrentActivityChanged(id)
             case ["copy", *words]:
                 ifaces["klipper"].copied(" ".join(words))
+            case ["copybig"]:
+                ifaces["klipper"].copied("x" * 140_000)
+            case ["klipper69"]:
+                kwin.export("/component/org_kde_klipper", Component("org.kde.klipper", lambda: ["show-on-mouse-pos", "clear-history"]))
             case ["battery", percent, st, present]:
                 state["battery"] = {"percent": float(percent), "state": int(st), "present": present == "1"}
                 ifaces["battery"].emit_properties_changed({"Percentage": float(percent), "State": int(st), "IsPresent": present == "1"})
@@ -585,6 +621,9 @@ async def main():
                 open(BT_BLOCKED, "w").close()
                 state["bt"] = False
                 ifaces["bt"].emit_properties_changed({"Powered": False})
+            case ["btgone"]:  # as BlueZ: one InterfacesRemoved names all the adapter's interfaces
+                bluez._path_exports.pop("/org/bluez/hci0")  # unexport() would send a signal of its own
+                await bluez.send(Message(message_type=MessageType.SIGNAL, path="/", interface="org.freedesktop.DBus.ObjectManager", member="InterfacesRemoved", signature="oas", body=["/org/bluez/hci0", ["org.bluez.Adapter1", "org.bluez.GattManager1", "org.bluez.Media1"]]))
             case ["closenote", id, reason]:
                 ifaces["notes"].NotificationClosed(int(id), int(reason))
             case ["window", id, app, cls, *skip]:

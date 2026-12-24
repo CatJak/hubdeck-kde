@@ -11,19 +11,31 @@ const MUTED = "#a8a4b5";
 const ACCENT = "#c4b5fd";
 const TRACK = "#3a3646";
 
-const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+/** Text as a picture can carry it: whole characters, no control characters, single spaces. */
+const clean = (s) =>
+  String(s ?? "")
+    .toWellFormed()
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffe\uffff]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const esc = (s) => clean(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 
 function cut(s, n) {
-  s = String(s ?? "").replace(/\s+/g, " ").trim();
-  return s.length > n ? s.slice(0, Math.max(1, n - 1)).trimEnd() + "…" : s;
+  const letters = [...clean(s)];
+  return letters.length > n ? letters.slice(0, Math.max(1, n - 1)).join("").trimEnd() + "…" : letters.join("");
 }
 
 function text(y, px, color, s, weight = 400) {
   return `<text x="${C}" y="${y}" font-size="${px}" font-weight="${weight}" fill="${color}" text-anchor="middle">${esc(s)}</text>`;
 }
 
+// HubDeck's own font, by name: without one its SVG library looks for a serif font, and draws no
+// text at all when the PC has none
+const FONT = "IBM Plex Sans";
+
 function svg(body) {
-  const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}"><rect width="${SIZE}" height="${SIZE}" fill="${BG}"/>${body}</svg>`;
+  const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}" font-family="${FONT}"><rect width="${SIZE}" height="${SIZE}" fill="${BG}"/>${body}</svg>`;
   return "data:image/svg+xml;base64," + Buffer.from(doc).toString("base64");
 }
 
@@ -55,16 +67,18 @@ function desktops(names, at) {
 
 /** Breaks a text into at most `lines` lines of at most `width` characters; the last is cut. */
 function wrap(s, width, lines) {
-  const words = String(s).replace(/\s+/g, " ").trim().split(" ");
+  // what was copied can be megabytes long; no more than this can show
+  const words = clean(String(s).trimStart().slice(0, 2000)).split(" ");
   const out = [];
   let line = "";
   while (words.length && out.length < lines) {
     const word = words[0];
-    if (!line && word.length > width) {
+    const letters = [...word];
+    if (!line && letters.length > width) {
       // a word longer than a line (a link, a path) is broken where the line ends
-      out.push(word.slice(0, width));
-      words[0] = word.slice(width);
-    } else if ((line + " " + word).trim().length <= width) {
+      out.push(letters.slice(0, width).join(""));
+      words[0] = letters.slice(width).join("");
+    } else if ([...(line + " " + word).trim()].length <= width) {
       line = (line + " " + word).trim();
       words.shift();
     } else {

@@ -1,9 +1,11 @@
 #!/bin/sh
 # Stand-in for busctl in the tests: the fake power-profiles service is on the private session bus,
-# so a call meant for the system bus goes there. Everything else is the real busctl.
+# so a call meant for the system bus goes there. Everything else is the real busctl. While the
+# file $FAKE_SYSTEMCTL_LOG.slow exists, a call takes as long as on a busy PC.
 for a in "$@"; do
   shift
   [ "$a" = "--system" ] && a="--user"
   set -- "$@" "$a"
 done
+case "$*" in *" monitor "*) ;; *) [ -e "$FAKE_SYSTEMCTL_LOG.slow" ] && sleep 0.03 ;; esac
 exec /usr/bin/busctl "$@"
