@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kde",
   "name": "KDE Plasma",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "command": "node plugin.js",
   "permissions": [
     "processes"
@@ -338,7 +338,7 @@
             ],
             [
               "undercursor",
-              "The window under the pointer"
+              "A window you point at"
             ],
             [
               "recordregion",
@@ -419,7 +419,7 @@
     {
       "id": "clipboard",
       "name": "Clipboard",
-      "description": "Shows Plasma's clipboard history, clears it, or copies a text you set.",
+      "description": "Shows Plasma's clipboard history, clears it (Plasma asks first), or copies a text you set.",
       "icon": "clipboard-list",
       "inputs": [
         "press"

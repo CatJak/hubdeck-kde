@@ -7,5 +7,10 @@ for a in "$@"; do
   [ "$a" = "--system" ] && a="--user"
   set -- "$@" "$a"
 done
-case "$*" in *" monitor "*) ;; *) [ -e "$FAKE_SYSTEMCTL_LOG.slow" ] && sleep 0.03 ;; esac
-exec /usr/bin/busctl "$@"
+case "$*" in *" monitor "*) exec /usr/bin/busctl "$@" ;; esac
+[ -e "$FAKE_SYSTEMCTL_LOG.slow" ] || exec /usr/bin/busctl "$@"
+sleep 0.03
+/usr/bin/busctl "$@"
+result=$?
+sleep 0.03
+exit $result

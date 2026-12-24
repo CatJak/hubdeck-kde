@@ -333,8 +333,8 @@ const WATCHED = [
 
 /**
  * Wraps a setter so that values arriving while it runs don't queue up: only the newest is sent.
- * Turns come faster than busctl answers. `sent` counts the values; a loader that began before
- * the newest one read an old state, which `newer` tells.
+ * Turns come faster than busctl answers. `sent` counts the values set, and those a signal told;
+ * a loader that began before the newest one may have read an old state, which `newer` tells.
  */
 function newestOnly(apply, after) {
   let wanted = null;
@@ -435,6 +435,7 @@ function onBusMessage(m) {
     if (m.member === "currentChanged" && d?.list.some((x) => x.id === data[0])) {
       if (sendDesktop.busy) return; // our own steps on the way; the list is read again at the end
       d.current = data[0];
+      sendDesktop.sent++;
       return renderAll();
     }
     return void loadDesktops(); // a desktop was added, removed, renamed or moved
@@ -446,6 +447,7 @@ function onBusMessage(m) {
     if (m.member === "layoutChanged" && l && data[0] < l.list.length) {
       if (sendLayout.busy) return;
       l.current = data[0];
+      sendLayout.sent++;
       return renderAll();
     }
     return void loadLayouts(); // the list changed

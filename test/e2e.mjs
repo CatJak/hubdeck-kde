@@ -180,6 +180,12 @@ let greetings = 0;
 /** Is the plugin's keep-awake helper running? */
 const awake = () => { try { execFileSync("pgrep", ["-f", `tail --pid=${plugin.pid} `]); return true; } catch { return false; } };
 const calls = (text) => mockOut.split("\n").filter((l) => l === `CALL ${text}`).length;
+/** Does something and waits until the fake Plasma has got `text` from it once more, so that a change made after it is the later one. */
+async function andCalls(text, body) {
+  const before = calls(text);
+  await body();
+  await until(() => calls(text) > before, `Plasma to get "${text}" once more`);
+}
 /** How often KDE's launcher was run on a desktop file. */
 const opened = (file) => systemctl().filter((l) => l.startsWith(`kioclient exec ${file ?? ""}`)).length;
 
@@ -283,7 +289,7 @@ try {
     assert.equal(titles["knobs.0"], "Main\n1/4");
     turn("knobs.0", 9);
     await title("knobs.0", "Music\n4/4", "to the end");
-    assert.equal(calls("current id-4"), before + 1);
+    await until(() => calls("current id-4") === before + 1, "the switch, once");
   });
   await step("desktops: added, renamed and removed desktops show", async () => {
     await plasma("add Games");
@@ -376,7 +382,7 @@ try {
     await title("keys.11", "Power\nPower Saver", "pressed again");
   });
   await step("power: a key for one profile switches to it and is on while it is active", async () => {
-    press("keys.12");
+    await andCalls("profile performance", () => press("keys.12"));
     await title("keys.12", "Power\nPerformance", "pressed");
     await state("keys.12", true, "performance");
   });
@@ -393,8 +399,10 @@ try {
     turn("knobs.1", -1);
     await sleep(300);
     assert.equal(calls("profile power-saver"), before);
-    turn("knobs.1", 1);
-    turn("knobs.1", 1);
+    await andCalls("profile performance", () => {
+      turn("knobs.1", 1);
+      turn("knobs.1", 1);
+    });
     await title("knobs.1", "Power\nPerformance", "two up, quickly");
   });
   await step("power: a profile this PC doesn't have says so", async () => {
@@ -477,7 +485,7 @@ try {
   });
 
   // ---- activities ----
-  await step("activities: the key shows the current one and its place, in Plasma's order", () => title("keys.18", "Home\n2/3", "start"));
+  await step("activities: the key shows the current one and its place", () => title("keys.18", "Home\n2/3", "start"));
   await step("activities: a press goes to the next, a key for one goes there", async () => {
     press("keys.18");
     await called("activity a-games");
@@ -487,7 +495,7 @@ try {
     await state("keys.19", true, "on Work");
     press("keys.18");
     await title("keys.18", "Home\n2/3", "next");
-    press("keys.19");
+    await andCalls("activity a-work", () => press("keys.19"));
     await title("keys.19", "Work\n1/3", "pressed");
   });
   await step("activities: a change made elsewhere shows at once", async () => {
@@ -854,10 +862,13 @@ try {
       await plasma("current 1");
       await title("knobs.0", "Main\n1/12", "at the first");
       await sleep(250);
-      for (let i = 0; i < 9; i++) {
-        turn("knobs.0", 1);
-        await sleep(20 + 25 * round);
-      }
+      // id-new11 is Extra 6
+      await andCalls("current id-new11", async () => {
+        for (let i = 0; i < 9; i++) {
+          turn("knobs.0", 1);
+          await sleep(20 + 25 * round);
+        }
+      });
       await title("knobs.0", "Extra 6\n10/12", "nine ticks on");
       await sleep(250);
       assert.equal(titles["knobs.0"], "Extra 6\n10/12", "and it stays there");
@@ -866,6 +877,17 @@ try {
     await plasma("current 1");
     for (let i = 12; i > 4; i--) await plasma(`remove ${i}`);
     await title("keys.5", "Main\n1/4", "as before");
+  });
+  await step("layout: a change made elsewhere isn't undone by a re-read that began before it", async () => {
+    writeFileSync(`${systemctlLog}.slow`, "");
+    for (let i = 0; i < 6; i++) {
+      await andCalls("layout 2", () => press("keys.21"));
+      await sleep(40 + 5 * i); // the call has ended, and its re-read is under way
+      await plasma("layout 0");
+      await sleep(300);
+      assert.equal(titles["keys.20"], "US\nEnglish (US)");
+    }
+    rmSync(`${systemctlLog}.slow`);
   });
   await step("desktops: one KWin refuses doesn't hold up the next press", async () => {
     await plasma("refuse id-2");
